@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vanish Bot - Panel de control</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Segoe UI', Roboto, Arial, sans-serif;
+      background: #0e1420;
+      color: #e6edf3;
+      min-height: 100vh;
+    }
+    header {
+      background: linear-gradient(135deg, #1b2a41, #0d1524);
+      padding: 22px 28px;
+      border-bottom: 2px solid #3b82f6;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    header h1 { font-size: 24px; letter-spacing: 0.5px; }
+    header h1 span { color: #3b82f6; }
+    header p { font-size: 13px; color: #8b9bb4; margin-top: 4px; }
+    main { max-width: 980px; margin: 0 auto; padding: 24px 20px 60px; }
+    .status-card {
+      background: #161f30;
+      border: 1px solid #2a3a55;
+      border-radius: 12px;
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .badge {
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      background: #444;
+      color: #fff;
+      white-space: nowrap;
+    }
+    .badge.offline { background: #6b7280; }
+    .badge.connecting, .badge.transferring, .badge.teleporting { background: #b45309; }
+    .badge.joined { background: #15803d; }
+    .badge.done { background: #1d4ed8; }
+    .badge.error { background: #b91c1c; }
+    .status-info { font-size: 14px; color: #aab8cc; line-height: 1.7; }
+    .status-info strong { color: #e6edf3; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    .card {
+      background: #161f30;
+      border: 1px solid #2a3a55;
+      border-radius: 12px;
+      padding: 18px;
+    }
+    .card h2 { font-size: 16px; margin-bottom: 14px; color: #9cc2ff; }
+    label { display: block; font-size: 12px; color: #8b9bb4; margin: 12px 0 6px; text-transform: uppercase; letter-spacing: 0.5px; }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid #2a3a55;
+      background: #0e1524;
+      color: #e6edf3;
+      font-size: 14px;
+      outline: none;
+    }
+    input:focus { border-color: #3b82f6; }
+    .btn {
+      margin-top: 16px;
+      width: 100%;
+      padding: 12px;
+      border: none;
+      border-radius: 8px;
+      background: #2563eb;
+      color: #fff;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    .btn:hover { background: #1d4ed8; }
+    .btn:disabled { background: #334155; cursor: not-allowed; }
+    .btn.secondary { background: #334155; }
+    .btn.secondary:hover { background: #475569; }
+    .btn.danger { background: #b91c1c; }
+    .btn.danger:hover { background: #991b1b; }
+    .actions { display: flex; flex-direction: column; gap: 10px; }
+    .muted { color: #8b9bb4; font-size: 13px; margin-top: 10px; }
+    .toggle { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: #cbd5e1; }
+    .toggle input { width: auto; }
+    .row { display: flex; gap: 10px; }
+    .row > div { flex: 1; }
+    .btn.small { padding: 9px; font-size: 13px; margin-top: 10px; }
+    footer { text-align: center; color: #64748b; font-size: 12px; margin-top: 40px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Vanish <span>Bot</span></h1>
+      <p>Minecraft Bedrock Edition - Xbox auth + transferencia + teletransporto</p>
+    </div>
+  </header>
+  <main>
+    <div class="status-card">
+      <div class="badge offline" id="badge">Offline</div>
+      <div class="status-info" id="statusInfo">Sin estado</div>
+    </div>
+
+    <div class="card">
+      <h2>👥 Cuentas (varios bots)</h2>
+      <div class="row">
+        <div>
+          <label for="accountSelect">Cuenta activa</label>
+          <select id="accountSelect"><option value="bot1">bot1</option></select>
+        </div>
+        <div>
+          <label for="newAccountName">Nueva cuenta (ej: bot2)</label>
+          <input id="newAccountName" type="text" placeholder="bot2" pattern="[A-Za-z0-9_-]+">
+        </div>
+        <div style="flex:0;min-width:140px">
+          <label>&nbsp;</label>
+          <button class="btn secondary small" id="btnAddAccount" style="margin-top:0">➕ Agregar cuenta</button>
+        </div>
+      </div>
+      <p class="muted">Cada cuenta entra con su propio código de dispositivo Xbox (aparece en la consola del servidor al iniciarla por primera vez).</p>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Transferencia (/transfer)</h2>
+        <label for="transferServer">Servidor destino</label>
+        <input id="transferServer" type="text" placeholder="sm39" value="sm39">
+        <button class="btn" id="btnTransfer">Enviar /transfer</button>
+      </div>
+      <div class="card">
+        <h2>Teletransporto (/tp)</h2>
+        <label for="tpaPlayer">Nombre del jugador</label>
+        <input id="tpaPlayer" type="text" placeholder="Nombre del jugador a teletransportar">
+        <button class="btn secondary" id="btnTpa">Hacer /tpa</button>
+      </div>
+      <div class="card">
+        <h2>Conexion</h2>
+        <label for="sourceHost">Servidor origen (host)</label>
+        <input id="sourceHost" type="text" placeholder="localhost">
+        <label for="sourcePort">Servidor origen (puerto)</label>
+        <input id="sourcePort" type="text" placeholder="19132" value="19132">
+        <div class="actions">
+          <button class="btn" id="btnStart">▶ Ejecutar secuencia completa</button>
+          <button class="btn danger" id="btnStop">■ Detener bot</button>
+        </div>
+        <p class="muted">La secuencia completa: unirse al servidor origen, /transfer al destino, y /tp al jugador elegido.</p>
+      </div>
+
+      <div class="card">
+        <h2>🐺 Compañero / mascota</h2>
+        <label for="masterPlayer">Amo (jugador al que seguir)</label>
+        <input id="masterPlayer" type="text" placeholder="Nombre del jugador amo">
+        <label for="optTeleportCmd">Comando /tpa (usa {player})</label>
+        <input id="optTeleportCmd" type="text" value="/tpa {player}" placeholder="/tpa {player}">
+
+        <label class="toggle"><input id="optFollow" type="checkbox"> Seguir al amo</label>
+        <label class="toggle"><input id="optAttack" type="checkbox"> Atacar enemigos (excepto el amo)</label>
+        <label class="toggle"><input id="optOrbit" type="checkbox" checked> 🌀 Modo órbita (girar al rededor del enemigo en círculo de 3x3 a toda velocidad, pegando a 4.5 bloques)</label>
+        <label for="optExclude">Excluir jugadores (separados por coma, no se les ataca)</label>
+        <input id="optExclude" type="text" placeholder="youngrich0880, OtroJugador">
+        <label class="toggle"><input id="optWander" type="checkbox"> 🐕 Modo perrito perdido (vagar si no ve al amo)</label>
+        <label class="toggle"><input id="optEscape" type="checkbox"> 🚨 Modo perrito herido (escapar al bajar de HP)</label>
+        <label class="toggle"><input id="optAutoTpa" type="checkbox"> 🧭 Si no detecto al amo, hacer /tpa automático</label>
+        <div class="row">
+          <div>
+            <label for="optEscapeHp">Corazones para escapar</label>
+            <input id="optEscapeHp" type="number" value="3" min="1" max="10">
+          </div>
+          <div>
+            <label for="optFlyDuration">Duración del vuelo (s)</label>
+            <input id="optFlyDuration" type="number" value="10" min="1" max="60">
+          </div>
+        </div>
+        <label for="optEscapeCmd">Comando de escape</label>
+        <input id="optEscapeCmd" type="text" value="/hub">
+
+        <div class="row">
+          <div>
+            <label for="optKeep">Distancia a mantener</label>
+            <input id="optKeep" type="number" value="3" min="1">
+          </div>
+          <div>
+            <label for="optRadius">Radio de ataque</label>
+            <input id="optRadius" type="number" value="5" min="1" max="64">
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <label for="optDamage">Daño por golpe</label>
+            <input id="optDamage" type="number" value="6" min="1" max="100">
+          </div>
+          <div>
+            <label for="optDiamonds">Diamantes a entregar</label>
+            <input id="optDiamonds" type="number" value="16" min="1" max="6400">
+          </div>
+        </div>
+
+        <button class="btn secondary small" id="btnSaveCompanion">Guardar opciones</button>
+        <div class="actions">
+          <button class="btn small" id="btnGive">💎 Dar diamantes al amo</button>
+          <button class="btn small" id="btnGiveItems">🎁 Dar mis items al amo</button>
+          <button class="btn secondary small" id="btnTpMaster">🌀 Teletransportarse al amo</button>
+          <button class="btn secondary small" id="btnAttackNow">⚔ Atacar ahora</button>
+          <button class="btn secondary small" id="btnFlyHook">🪶 Probar vuelo (hook)</button>
+        </div>
+        <p class="muted">El bot ataca a todas las entidades cercanas menos al amo y a sí mismo. Los diamantes se toman del inventario de la cuenta del bot. <strong>Dar mis items</strong> hace que el bot se te acerque y suelte todo lo que lleva (menos armas, herramientas y armadura) a tus pies.</p>
+      </div>
+    </div>
+  </main>
+  <footer>💾 Los datos se guardan automáticamente (config.json + navegador) — Vanish Bot</footer>
+
+  <script>
+    const badge = document.getElementById('badge')
+    const statusInfo = document.getElementById('statusInfo')
+    const transferServer = document.getElementById('transferServer')
+    const tpaPlayer = document.getElementById('tpaPlayer')
+    const sourceHost = document.getElementById('sourceHost')
+    const sourcePort = document.getElementById('sourcePort')
+    const masterPlayer = document.getElementById('masterPlayer')
+    const optTeleportCmd = document.getElementById('optTeleportCmd')
+    const optFollow = document.getElementById('optFollow')
+    const optAttack = document.getElementById('optAttack')
+    const optWander = document.getElementById('optWander')
+    const optKeep = document.getElementById('optKeep')
+    const optRadius = document.getElementById('optRadius')
+    const optDamage = document.getElementById('optDamage')
+    const optDiamonds = document.getElementById('optDiamonds')
+    const optEscape = document.getElementById('optEscape')
+    const optEscapeHp = document.getElementById('optEscapeHp')
+    const optEscapeCmd = document.getElementById('optEscapeCmd')
+    const optFlyDuration = document.getElementById('optFlyDuration')
+    const optAutoTpa = document.getElementById('optAutoTpa')
+    const optOrbit = document.getElementById('optOrbit')
+    const optExclude = document.getElementById('optExclude')
+    const accountSelect = document.getElementById('accountSelect')
+
+    const STORAGE_KEY = 'vanishBotPanel'
+
+    function currentAccount () {
+      return localStorage.getItem('vanishBotAccount') || 'bot1'
+    }
+
+    function setCurrentAccount (id) {
+      localStorage.setItem('vanishBotAccount', String(id || 'bot1'))
+    }
+
+    async function refreshAccounts () {
+      try {
+        const r = await fetch('/api/bots')
+        const d = await r.json()
+        const ids = (d.bots || []).map(b => b.account)
+        if (!ids.includes('bot1')) ids.unshift('bot1')
+        const cur = currentAccount()
+        accountSelect.innerHTML = ids.map(id => '<option value="' + id + '"' + (id === cur ? ' selected' : '') + '>' + id + '</option>').join('')
+      } catch (e) { /* el servidor puede estar apagado */ }
+    }
+
+    function savePanelData () {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          transferServer: transferServer.value,
+          tpaPlayer: tpaPlayer.value,
+          sourceHost: sourceHost.value,
+          sourcePort: sourcePort.value,
+          masterPlayer: masterPlayer.value,
+          optTeleportCmd: optTeleportCmd.value,
+          optFollow: optFollow.checked,
+          optAttack: optAttack.checked,
+          optWander: optWander.checked,
+          optEscape: optEscape.checked,
+          optAutoTpa: optAutoTpa.checked,
+          optKeep: optKeep.value,
+          optRadius: optRadius.value,
+          optDamage: optDamage.value,
+          optDiamonds: optDiamonds.value,
+          optEscapeHp: optEscapeHp.value,
+          optFlyDuration: optFlyDuration.value,
+          optEscapeCmd: optEscapeCmd.value,
+          optOrbit: optOrbit.checked,
+          optExclude: optExclude.value
+        }))
+      } catch (e) { /* localStorage no disponible */ }
+    }
+
+    function loadPanelData () {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY)
+        if (!raw) return
+        const d = JSON.parse(raw)
+        for (const id of ['transferServer', 'tpaPlayer', 'sourceHost', 'sourcePort', 'masterPlayer', 'optTeleportCmd', 'optKeep', 'optRadius', 'optDamage', 'optDiamonds', 'optEscapeHp', 'optFlyDuration', 'optEscapeCmd', 'optExclude']) {
+          if (d[id] != null) document.getElementById(id).value = d[id]
+        }
+        for (const id of ['optFollow', 'optAttack', 'optWander', 'optEscape', 'optAutoTpa', 'optOrbit']) {
+          if (d[id] != null) document.getElementById(id).checked = !!d[id]
+        }
+      } catch (e) { /* ignorar datos corruptos */ }
+    }
+
+    function companionConfig () {
+      return {
+        master: masterPlayer.value.trim(),
+        teleportCommand: optTeleportCmd.value.trim() || '/tpa {player}',
+        follow: optFollow.checked,
+        attack: optAttack.checked,
+        wander: optWander.checked,
+        keepDistance: optKeep.value,
+        attackRadius: optRadius.value,
+        attackDamage: optDamage.value,
+        diamonds: optDiamonds.value,
+        autoEscape: optEscape.checked,
+        escapeHp: optEscapeHp.value,
+        escapeCommand: optEscapeCmd.value.trim() || '/hub',
+        flyDuration: optFlyDuration.value,
+        flyCommand: '',
+        autoTpa: optAutoTpa.checked,
+        orbit: optOrbit.checked,
+        orbitRadius: 3,
+        orbitReach: 4.5,
+        exclude: optExclude.value.split(',').map(s => s.trim()).filter(Boolean)
+      }
+    }
+
+    const STATUS_LABEL = {
+      offline: 'Offline',
+      connecting: 'Conectando...',
+      joined: 'En servidor',
+      transferring: 'Transferindo...',
+      teleporting: 'Teletransportando...',
+      done: 'Listo',
+      error: 'Error'
+    }
+
+    async function refresh () {
+      try {
+        const r = await fetch('/api/status?account=' + encodeURIComponent(currentAccount()))
+        const s = await r.json()
+        const map = {
+          offline: ['offline', 'Offline'],
+          connecting: ['connecting', 'Conectando...'],
+          joined: ['joined', 'En servidor'],
+          transferring: ['transferring', 'Transferindo...'],
+          teleporting: ['teleporting', 'Teletransportando...'],
+          done: ['done', 'Listo'],
+          error: ['error', 'Error']
+        }
+        const [cls, label] = map[s.status] || ['offline', 'Offline']
+        badge.className = 'badge ' + cls
+        badge.textContent = label
+        statusInfo.innerHTML =
+          'Estado: <strong>' + (s.status || 'offline') + '</strong><br>' +
+          'Fase: <strong>' + (s.phase || '-') + '</strong><br>' +
+          'Servidor: <strong>' + (s.server || '-') + '</strong><br>' +
+          'Transferencia a: <strong>' + (s.transferTarget || '-') + '</strong><br>' +
+          'Jugador (/tpa): <strong>' + (s.teleportPlayer || '-') + '</strong><br>' +
+          'Ultima accion: <strong>' + (s.lastAction || '-') + '</strong>' +
+          (s.companion ? '<br>Amo: <strong>' + (s.companion.master || '-') + '</strong> | Seguir: <strong>' + (s.companion.follow ? 'SI' : 'NO') + '</strong> | Atacar: <strong>' + (s.companion.attack ? 'SI' : 'NO') + '</strong>' +
+            '<br>HP perrito: <strong>' + (s.companion.botHealth != null ? s.companion.botHealth : '-') + '/20</strong> | Escapar: <strong>' + (s.companion.autoEscape ? (s.companion.escaped ? 'ESCAPANDO 💨' : 'armado 🚨') : 'NO') + '</strong>' +
+            '<br>TPA auto: <strong>' + (s.companion.autoTpa ? 'SI' : 'NO') + '</strong> | Vuelo hook: <strong>' + (s.companion.flyHook ? 'ACTIVO 🪶' : 'OFF') + '</strong>' +
+            '<br>Inventario: <strong>' + ((s.companion.inventorySlots || []).length) + ' stack(s)</strong>' +
+            ((s.companion.inventorySlots || []).length ? '<br><span class="muted">' + s.companion.inventorySlots.slice(0, 14).map(it => it.count + 'x ' + it.name).join(' · ') + '</span>' : '') : '')
+      } catch (e) {
+        badge.className = 'badge offline'
+        badge.textContent = 'Sin conexion'
+        statusInfo.textContent = 'No se pudo leer el estado: ' + e
+      }
+    }
+
+    async function post (url, body) {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account: currentAccount(), ...(body || {}) })
+      })
+      return r.json()
+    }
+
+    accountSelect.addEventListener('change', () => {
+      setCurrentAccount(accountSelect.value)
+      refresh()
+    })
+
+    document.getElementById('btnAddAccount').addEventListener('click', async () => {
+      const newAccountName = document.getElementById('newAccountName')
+      const id = (newAccountName.value || '').trim()
+      if (!id) { alert('Escribe un nombre corto para la cuenta (ej: bot2)'); return }
+      if (!/^[A-Za-z0-9_-]{1,24}$/.test(id)) { alert('Solo letras, numeros, guion o guion bajo (ej: bot2)'); return }
+      const r = await post('/api/bot/add', { account: id })
+      if (!r.ok) { alert('No se pudo agregar: ' + (r.error || '?')); return }
+      setCurrentAccount(id)
+      await refreshAccounts()
+      accountSelect.value = id
+      newAccountName.value = ''
+      refresh()
+    })
+
+    document.getElementById('btnTransfer').addEventListener('click', async () => {
+      const r = await post('/api/bot/transfer', { server: transferServer.value.trim() })
+      console.log(r)
+      refresh()
+    })
+
+    document.getElementById('btnTpa').addEventListener('click', async () => {
+      const r = await post('/api/bot/tpa', { player: tpaPlayer.value.trim() })
+      console.log(r)
+      refresh()
+    })
+
+    document.getElementById('btnStop').addEventListener('click', async () => {
+      await post('/api/bot/stop', {})
+      refresh()
+    })
+
+    document.getElementById('btnStart').addEventListener('click', async () => {
+      savePanelData()
+      const master = masterPlayer.value.trim() || tpaPlayer.value.trim()
+      await post('/api/bot/start', {
+        source: { host: sourceHost.value.trim() || 'localhost', port: parseInt(sourcePort.value.trim() || '19132', 10) || 19132 },
+        transferTarget: transferServer.value.trim() || 'sm39',
+        player: master
+      })
+      await post('/api/companion/config', companionConfig())
+      refresh()
+    })
+
+    document.getElementById('btnSaveCompanion').addEventListener('click', async () => {
+      await post('/api/companion/config', companionConfig())
+      refresh()
+    })
+
+    document.getElementById('btnGive').addEventListener('click', async () => {
+      await post('/api/companion/config', companionConfig())
+      await post('/api/companion/action', { action: 'giveDiamonds', diamonds: optDiamonds.value })
+      refresh()
+    })
+
+    document.getElementById('btnGiveItems').addEventListener('click', async () => {
+      await post('/api/companion/config', companionConfig())
+      const r = await post('/api/companion/action', { action: 'giveItems' })
+      if (!r.ok) alert(r.error || 'No se pudo entregar los items')
+      else alert('Entregando ' + r.items + ' stack(s) a ' + r.master + ' — acercate a recogerlos')
+      refresh()
+    })
+
+    document.getElementById('btnTpMaster').addEventListener('click', async () => {
+      await post('/api/companion/config', companionConfig())
+      await post('/api/companion/action', { action: 'teleport' })
+      refresh()
+    })
+
+    document.getElementById('btnAttackNow').addEventListener('click', async () => {
+      await post('/api/companion/config', companionConfig())
+      await post('/api/companion/action', { action: 'attackOnce' })
+      refresh()
+    })
+
+    document.getElementById('btnFlyHook').addEventListener('click', async () => {
+      await post('/api/companion/config', companionConfig())
+      await post('/api/companion/action', { action: 'flyHook' })
+      refresh()
+    })
+
+    loadPanelData()
+    document.querySelectorAll('input').forEach(el => el.addEventListener('change', savePanelData))
+    refreshAccounts()
+    refresh()
+    setInterval(refresh, 2000)
+    setInterval(refreshAccounts, 5000)
+  </script>
+</body>
+</html>

@@ -1,0 +1,1589 @@
+ms-gen/
+├─ package.json
+├─ .env
+├─ README.md
+├─ src/
+│  ├─ server.js          API + cola + SSE
+│  ├─ createAccount.js   flujo de alta con Playwright
+│  ├─ captcha.js         2Captcha / pausa manual
+│  ├─ inbox.js           lector del buzón de códigos
+│  └─ generator.js       identidades
+└─ public/index.html     panel de control
+package.json
+
+json
+{
+  "name": "ms-gen",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "setup": "playwright install chromium"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "playwright": "^1.47.2"
+  }
+}
+.env
+
+bash
+PORT=3000
+# 1 = ventana visible (necesario para captcha manual), 0 = headless
+HEADLESS=0
+# auto = intenta 2Captcha | manual = espera a que lo resuelvas tú
+CAPTCHA_MODE=manual
+CAPTCHA_KEY=
+# Cuentas en paralelo. 1 es lo más seguro, 2–3 acelera pero dispara bloqueos
+CONCURRENCY=1
+# Buzón que recibe los códigos y queda como recuperación
+OUTLOOK_EMAIL=libbapromax@outlook.com
+OUTLOOK_PASSWORD=99515283jj
+src/generator.js
+
+js
+import { randomInt } from 'node:crypto';
+
+const pick = a => a[randomInt(a.length)];
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = randomInt(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+const NOMBRES = ['Alex','Adrian','Alvaro','Andres','Bruno','Carlos','Diego','Eduardo','Enzo','Fran','Gabriel','Hugo','Iker','Ivan','Javier','Joel','Jorge','Lucas','Marc','Mario','Martin','Mateo','Nico','Oscar','Pablo','Raul','Ruben','Samuel','Sergio','Thiago','Tomas','Victor','Aaron','Cristian','Dylan','Erik','Gael','Ian','Leo','Nestor','Rodrigo','Saul','Unai','Xavi'];
+const APELLIDOS = ['Garcia','Martinez','Lopez','Sanchez','Perez','Gomez','Fernandez','Ruiz','Diaz','Moreno','Alvarez','Romero','Alonso','Gutierrez','Navarro','Torres','Dominguez','Vazquez','Ramos','Gil','Serrano','Blanco','Molina','Morales','Suarez','Ortega','Delgado','Castro','Ortiz','Rubio','Marin','Sanz','Iglesias','Medina','Cortes','Garrido','Santos','Lozano','Guerrero','Cano'];
+const P1 = ['Shadow','Frost','Blaze','Iron','Nova','Pixel','Craft','Dark','Storm','Lava','Ghost','Neon','Turbo','Crimson','Stone','Void','Swift','Wild','Cyber','Rust','Silver','Hollow','Sky','Ash','Cobalt','Ember'];
+const P2 = ['Wolf','Miner','Fox','Byte','Craft','Knight','Hawk','Rogue','Spark','Bear','Sniper','Mage','Tiger','Raven','Blade','Golem','Pilot','Drift','Flame','Panda','Owl','Dragon','Shard','Viper','Runner'];
+const PALABRAS = ['Creeper','Enderman','Diamond','Obsidian','Beacon','Redstone','Piston','Spawner','Pickaxe','Anvil','Bedrock','Totem','Lantern','Compass','Cauldron','Elytra','Trident','Emerald','Netherite','Quartz','Shulker'];
+
+// Microsoft limita la contraseña a 16 caracteres en el alta
+const PASS_SETS = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!@#$%'];
+
+function password() {
+  const len = 11 + randomInt(4);
+  const all = PASS_SETS.join('');
+  const out = PASS_SETS.map(s => pick(s));
+  while (out.length < len) out.push(pick(all));
+  return shuffle(out).join('');
+}
+
+function gamertag() {
+  let t = randomInt(2) ? pick(PALABRAS) : pick(P1) + pick(P2) + randomInt(100);
+  t = t.replace(/[^A-Za-z0-9_]/g, '').slice(0, 16);
+  return t.length < 3 ? t + 'x'.repeat(3 - t.length) : t;
+}
+
+export function makeIdentity(domain = 'outlook.com') {
+  const nombre = pick(NOMBRES);
+  const apellido = pick(APELLIDOS);
+  const local = randomInt(2)
+    ? `${nombre.toLowerCase()}.${apellido.toLowerCase()}${randomInt(9000) + 100}`
+    : `${nombre.toLowerCase()[0]}.${apellido.toLowerCase()}${randomInt(900) + 10}`;
+
+  return {
+    nombre,
+    apellido,
+    local,                                  // parte local sin dominio
+    email: `${local}@${domain}`,
+    password: password(),
+    gamertag: gamertag(),
+    // 1985–2006: siempre mayor de edad, evita el bloqueo de cuenta infantil
+    birth: { day: 1 + randomInt(28), month: 1 + randomInt(12), year: 1985 + randomInt(22) }
+  };
+}
+src/captcha.js
+
+js
+const IN = 'https://2captcha.com/in.php';
+const RES = 'https://2captcha.com/res.php';
+
+function detect(frameUrl) {
+  if (/arkoselabs|funcaptcha/i.test(frameUrl)) {
+    const pk = new URL(frameUrl).searchParams.get('pk');
+    return pk ? { type: 'funcaptcha', sitekey: pk } : null;
+  }
+  if (/hcaptcha/i.test(frameUrl)) {
+    const k = new URL(frameUrl).searchParams.get('sitekey');
+    return k ? { type: 'hcaptcha', sitekey: k } : null;
+  }
+  return null;
+}
+
+export function findCaptchaFrame(page) {
+  const f = page.frames().find(fr => /arkoselabs|funcaptcha|hcaptcha/i.test(fr.url()));
+  return f ? { frame: f, info: detect(f.url()) } : null;
+}
+
+export async function solveWith2Captcha({ pageUrl, frameUrl, sitekey, type, apiKey, log }) {
+  const body = new URLSearchParams({
+    key: apiKey, method: type, pageurl: pageUrl, publickey: sitekey, json: '1'
+  });
+  if (type === 'funcaptcha') body.set('surl', frameUrl);
+
+  const inRes = await fetch(IN, { method: 'POST', body }).then(r => r.json());
+  if (inRes.status !== 1) throw new Error('2Captcha rechazó la petición: ' + inRes.request);
+  log(`2Captcha job ${inRes.request}, esperando token…`);
+
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 5000));
+    const res = await fetch(`${RES}?key=${apiKey}&action=get&id=${inRes.request}&json=1`).then(r => r.json());
+    if (res.status === 1) return res.request;
+    if (res.request !== 'CAPCHA_NOT_READY') throw new Error('2Captcha: ' + res.request);
+  }
+  throw new Error('2Captcha agotó el tiempo');
+}
+
+export async function injectToken(page, token) {
+  const done = await page.evaluate(tok => {
+    const ark = document.querySelector('#FunCaptcha-Token, input[name="fc-token"], input[name="encAttemptToken"]');
+    if (ark && /token|fc-/i.test(ark.id + ark.name)) { ark.value = tok; return 'arkose'; }
+    const hc = document.querySelector('[name="h-captcha-response"], textarea[name="h-captcha-response"]');
+    if (hc) {
+      hc.value = tok;
+      if (window.hcaptcha) { try { window.hcaptcha.getResponse = () => tok; } catch {} }
+      return 'hcaptcha';
+    }
+    return null;
+  }, token);
+
+  if (!done) throw new Error('No encontré el campo donde inyectar el token');
+
+  await page.evaluate(() => {
+    const btn = document.querySelector('#iSignupAction, #nextButton, button[type="submit"]');
+    if (btn) btn.click();
+  });
+  return done;
+}
+src/inbox.js
+
+js
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const STATE = path.resolve('data/outlook-state.json');
+const MICROSOFT = /(accountprotection\.microsoft\.com|account-security-noreply|microsoft)/i;
+
+async function login(page, user, pass) {
+  await page.goto('https://outlook.live.com/mail/0/', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(3000);
+  if (!/login\.live\.com|signup\.live\.com/.test(page.url())) return;
+
+  await page.fill('#i0116', user);
+  await page.click('#idSIButton9');
+  await page.waitForTimeout(2500);
+  await page.fill('#i0118', pass);
+  await page.click('#idSIButton9');
+  await page.waitForTimeout(3500);
+
+  // "¿Mantener la sesión iniciada?"
+  const kmsi = page.locator('#idSIButton9');
+  if (await kmsi.count()) { await kmsi.click().catch(() => {}); await page.waitForTimeout(3500); }
+}
+
+/**
+ * Busca el código de verificación más reciente enviado por Microsoft
+ * después de `since` (timestamp ms).
+ */
+export async function readVerificationCode({ user, pass, since, log = () => {} }) {
+  fs.mkdirSync(path.dirname(STATE), { recursive: true });
+  const browser = await chromium.launch({ headless: true });
+  const ctx = await browser.newContext({
+    locale: 'es-ES',
+    storageState: fs.existsSync(STATE) ? STATE : undefined
+  });
+
+  try {
+    const page = await ctx.newPage();
+    await login(page, user, pass);
+    fs.writeFileSync(STATE, JSON.stringify(await ctx.storageState()));
+
+    if (/login\.live\.com/.test(page.url())) {
+      throw new Error('El buzón pide login completo (MFA o contraseña cambiada)');
+    }
+
+    for (let intento = 0; intento < 12; intento++) {
+      await page.waitForTimeout(5000);
+
+      // Busca por remitente de seguridad de Microsoft
+      const filas = page.locator('[role="option"], [role="listitem"], div[role="main"] article');
+      const n = Math.min(await filas.count(), 25);
+
+      for (let i = 0; i < n; i++) {
+        const fila = filas.nth(i);
+        const txt = (await fila.innerText().catch(() => '')) || '';
+        if (!MICROSOFT.test(txt)) continue;
+
+        await fila.click().catch(() => {});
+        await page.waitForTimeout(2500);
+        const cuerpo = await page.locator('[role="main"]').innerText().catch(() => '');
+
+        const m = cuerpo.match(/\b(\d{6,8})\b/) || cuerpo.match(/\b([A-Z0-9]{7})\b/);
+        if (m) {
+          log('Código de verificación obtenido del buzón');
+          return m[1];
+        }
+        break;
+      }
+      log(`Esperando el correo con el código… (${intento + 1}/12)`);
+    }
+    throw new Error('No llegó ningún código al buzón');
+  } finally {
+    await browser.close();
+  }
+}
+src/createAccount.js
+
+js
+import { chromium } from 'playwright';
+import { findCaptchaFrame, solveWith2Captcha, injectToken } from './captcha.js';
+import { readVerificationCode } from './inbox.js';
+
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const SEL = {
+  user: ['#usernameInput', 'input[name="MemberName"]', 'input[type="email"]'],
+  domain: ['#domainSelect', 'select[name="Domain"]'],
+  pass: ['#PasswordInput', 'input[name="Password"]', 'input[type="password"]'],
+  month: ['#BirthMonth', 'select[name="BirthMonth"]'],
+  day: ['#BirthDay', 'select[name="BirthDay"]'],
+  year: ['#BirthYear', 'select[name="BirthYear"]'],
+  first: ['#FirstName', 'input[name="FirstName"]'],
+  last: ['#LastName', 'input[name="LastName"]'],
+  next: ['#iSignupAction', '#nextButton', 'button[type="submit"]', 'input[type="submit"]'],
+  err: ['#MemberNameError', '#PasswordError', '.error-text', '[role="alert"]'],
+  proof: ['#iProofEmail', 'input[name="ProofEmail"]', 'input[placeholder*="recuperaci"]']
+};
+
+async function first(page, list, timeout = 15000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    for (const s of list) {
+      const loc = page.locator(s).first();
+      if (await loc.count().catch(() => 0)) {
+        if (await loc.isVisible().catch(() => false)) return loc;
+      }
+    }
+    await page.waitForTimeout(300);
+  }
+  return null;
+}
+
+async function type(loc, value) {
+  await loc.click({ clickCount: 3 }).catch(() => {});
+  await loc.fill('');
+  for (const ch of String(value)) {
+    await loc.page().keyboard.type(ch, { delay: 25 + Math.random() * 70 });
+  }
+}
+
+async function next(page) {
+  const btn = await first(page, SEL.next, 8000);
+  if (!btn) throw new Error('No encontré el botón de continuar');
+  await btn.click();
+  await page.waitForTimeout(2200);
+}
+
+async function readError(page) {
+  for (const s of SEL.err) {
+    const loc = page.locator(s).first();
+    if (await loc.count().catch(() => 0)) {
+      const t = (await loc.innerText().catch(() => '')).trim();
+      if (t) return t;
+    }
+  }
+  return null;
+}
+
+export async function openBrowser() {
+  return chromium.launch({
+    headless: process.env.HEADLESS === '0' ? false : true,
+    args: ['--disable-blink-features=AutomationControlled', '--no-sandbox', '--disable-dev-shm-usage']
+  });
+}
+
+/**
+ * Ejecuta el alta completa. Devuelve { ok, reason, page } o lanza.
+ * `hooks.onCaptcha` y `hooks.waitResume` los pone el servidor.
+ */
+export async function signup(browser, { identity, recovery, job, log, hooks }) {
+  const ctx = await browser.newContext({
+    locale: 'es-ES',
+    timezoneId: 'Europe/Madrid',
+    userAgent: UA,
+    viewport: { width: 1280, height: 900 }
+  });
+
+  await ctx.addInitScript(() => {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    window.chrome = window.chrome || { runtime: {} };
+    Object.defineProperty(navigator, 'languages', { get: () => ['es-ES', 'es', 'en-US'] });
+    Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+  });
+
+  const page = await ctx.newPage();
+  job.currentPage = page;
+
+  try {
+    await page.goto('https://signup.live.com/signup?lic=1', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.waitForTimeout(2500);
+
+    // PASO 1 — usuario
+    const user = await first(page, SEL.user);
+    if (!user) throw new Error('No cargó el formulario de alta');
+    await type(user, identity.local);
+
+    const dom = await first(page, SEL.domain, 4000);
+    if (dom) await dom.selectOption(identity.domain).catch(() => {});
+    await next(page);
+
+    const e1 = await readError(page);
+    if (e1 && /ya está en uso|already taken|no está disponible|not available/i.test(e1)) {
+      await ctx.close();
+      return { ok: false, reason: 'usuario-ocupado' };
+    }
+
+    // PASO 2 — contraseña
+    const pass = await first(page, SEL.pass);
+    if (!pass) throw new Error('No apareció el campo de contraseña');
+    await type(pass, identity.password);
+    await next(page);
+
+    // PASO 3 — fecha de nacimiento
+    const [m, d, y] = await Promise.all([
+      first(page, SEL.month, 8000), first(page, SEL.day, 8000), first(page, SEL.year, 8000)
+    ]);
+    if (m) await m.selectOption(String(identity.birth.month)).catch(() => {});
+    if (d) await d.selectOption(String(identity.birth.day)).catch(() => {});
+    if (y) await y.selectOption(String(identity.birth.year)).catch(() => {});
+    await next(page);
+
+    // PASO 4 — nombre y apellidos
+    const fn = await first(page, SEL.first, 8000);
+    const ln = await first(page, SEL.last, 8000);
+    if (!fn || !ln) throw new Error('No apareció el formulario de nombre');
+    await type(fn, identity.nombre);
+    await type(ln, identity.apellido);
+    await next(page);
+
+    // PASO 5 — captcha
+    await page.waitForTimeout(3500);
+    const cap = findCaptchaFrame(page);
+
+    if (cap?.info) {
+      if (process.env.CAPTCHA_MODE === 'auto' && process.env.CAPTCHA_KEY) {
+        log('Resolviendo captcha con 2Captcha…');
+        const token = await solveWith2Captcha({
+          pageUrl: page.url(),
+          frameUrl: cap.frame.url(),
+          sitekey: cap.info.sitekey,
+          type: cap.info.type,
+          apiKey: process.env.CAPTCHA_KEY,
+          log
+        });
+        await injectToken(page, token);
+        await page.waitForTimeout(6000);
+      } else {
+        log('Captcha en pantalla: resuélvelo en la ventana y pulsa «Continuar».');
+        await hooks.waitResume();
+        await page.waitForTimeout(2500);
+      }
+    }
+
+    const e2 = await readError(page);
+    if (e2 && /captcha|verificaci/i.test(e2)) throw new Error('Captcha no superado: ' + e2);
+
+    // PASO 6 — correo de recuperación y código
+    const proof = await first(page, SEL.proof, 12000);
+    if (proof && recovery) {
+      const since = Date.now();
+      log('Añadiendo correo de recuperación…');
+      await type(proof, recovery);
+      await next(page);
+
+      const code = await readVerificationCode({
+        user: process.env.OUTLOOK_EMAIL,
+        pass: process.env.OUTLOOK_PASSWORD,
+        since,
+        log
+      });
+
+      const codeInput = await first(page, ['#iProofCode', 'input[name="ProofCode"]', 'input[name="otc"]'], 15000);
+      if (codeInput) { await type(codeInput, code); await next(page); }
+      log('Recuperación verificada');
+    }
+
+    await page.waitForTimeout(4000);
+
+    const url = page.url();
+    if (/login\.live\.com|signup\.live\.com/.test(url)) {
+      const e3 = await readError(page);
+      throw new Error(e3 || 'El flujo no terminó en la cuenta creada');
+    }
+
+    return { ok: true, page };
+  } catch (err) {
+    await ctx.close().catch(() => {});
+    throw err;
+  }
+}
+src/server.js
+
+js
+import 'dotenv/config';
+import express from 'express';
+import crypto from 'node:crypto';
+import { makeIdentity } from './generator.js';
+import { openBrowser, signup } from './createAccount.js';
+
+const app = express();
+app.use(express.json());
+app.use(express.static('public'));
+
+const jobs = new Map();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function log(job, msg) {
+  const line = { t: Date.now(), msg };
+  job.logs.push(line);
+  for (const c of job.clients) c.write(`data: ${JSON.stringify({ type: 'log', ...line })}\n\n`);
+}
+
+function push(job, account) {
+  job.accounts.push(account);
+  for (const c of job.clients) c.write(`data: ${JSON.stringify({ type: 'account', account })}\n\n`);
+}
+
+function waitResume(job) {
+  return new Promise(resolve => { job.resume = resolve; });
+}
+
+app.post('/api/jobs', (req, res) => {
+  const { count = 1, domain = 'outlook.com', recovery = process.env.OUTLOOK_EMAIL } = req.body || {};
+  const job = {
+    id: crypto.randomUUID(),
+    count: Math.min(50, Math.max(1, Number(count) || 1)),
+    domain, recovery,
+    status: 'running', stopped: false,
+    accounts: [], logs: [], clients: new Set(), resume: null, currentPage: null
+  };
+  jobs.set(job.id, job);
+  run(job);
+  res.json({ id: job.id });
+});
+
+app.get('/api/jobs/:id/events', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).end();
+
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive'
+  });
+  job.logs.forEach(l => res.write(`data: ${JSON.stringify({ type: 'log', ...l })}\n\n`));
+  job.accounts.forEach(a => res.write(`data: ${JSON.stringify({ type: 'account', account: a })}\n\n`));
+  job.clients.add(res);
+
+  const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+  req.on('close', () => { clearInterval(ping); job.clients.delete(res); });
+});
+
+app.post('/api/jobs/:id/resume', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (job?.resume) { job.resume(); job.resume = null; }
+  res.json({ ok: true });
+});
+
+app.post('/api/jobs/:id/stop', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (job) { job.stopped = true; if (job.resume) job.resume(); }
+  res.json({ ok: true });
+});
+
+app.get('/api/jobs/:id/screenshot', async (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job?.currentPage) return res.status(404).end();
+  try {
+    res.type('png').send(await job.currentPage.screenshot({ fullPage: false }));
+  } catch { res.status(500).end(); }
+});
+
+app.get('/api/jobs/:id/export', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).end();
+  const rows = job.accounts.filter(a => a.status === 'ok');
+  const line = a => [a.email, a.password, a.gamertag, a.birth].join(':');
+
+  if (req.query.format === 'csv') {
+    const csv = ['correo,contrasena,gamertag,nacimiento',
+      ...rows.map(a => [a.email, a.password, a.gamertag, a.birth].map(v => `"${v}"`).join(','))].join('\n');
+    res.setHeader('Content-Disposition', 'attachment; filename="cuentas.csv"');
+    return res.type('text/csv').send('\ufeff' + csv);
+  }
+  res.setHeader('Content-Disposition', 'attachment; filename="cuentas.txt"');
+  res.type('text/plain').send(rows.map(line).join('\n'));
+});
+
+async function run(job) {
+  log(job, `Inicio: ${job.count} cuenta(s) · dominio ${job.domain} · recuperación ${job.recovery}`);
+
+  let browser;
+  try {
+    browser = await openBrowser();
+  } catch (e) {
+    log(job, 'No pude abrir el navegador: ' + e.message);
+    job.status = 'error';
+    return;
+  }
+
+  let hechas = 0;
+  let intentos = 0;
+
+  while (hechas < job.count && !job.stopped && intentos < job.count * 4) {
+    intentos++;
+    const id = makeIdentity(job.domain);
+    log(job, `(${hechas + 1}/${job.count}) Probando ${id.email}`);
+
+    const registro = { email: id.email, password: id.password, gamertag: id.gamertag, birth: `${id.birth.day}/${id.birth.month}/${id.birth.year}`, status: 'creando' };
+    push(job, registro);
+
+    try {
+      const r = await signup(browser, {
+        identity: id, recovery: job.recovery, job, log,
+        hooks: { waitResume: () => waitResume(job) }
+      });
+
+      if (!r.ok) {
+        registro.status = 'error';
+        log(job, `  ↳ ${r.reason}, reintentando`);
+        continue;
+      }
+
+      registro.status = 'ok';
+      hechas++;
+      log(job, `  ↳ cuenta creada: ${id.email}`);
+      await r.page.context().close().catch(() => {});
+    } catch (err) {
+      registro.status = 'error';
+      log(job, `  ↳ fallo: ${err.message}`);
+      await sleep(4000 + Math.random() * 6000);
+    }
+
+    await sleep(8000 + Math.random() * 12000); // pausa entre altas
+  }
+
+  await browser.close().catch(() => {});
+  job.status = job.stopped ? 'detenido' : 'terminado';
+  log(job, `Fin. ${hechas} de ${job.count} creadas.`);
+  for (const c of job.clients) c.write(`data: ${JSON.stringify({ type: 'done', status: job.status })}\n\n`);
+}
+
+app.listen(process.env.PORT || 3000, () => {
+  console.log(`Panel: http://localhost:${process.env.PORT || 3000}`);
+});
+public/index.html
+
+html
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alta real · Minecraft</title>
+<style>
+  :root{--bg:#0d1117;--panel:#151b23;--line:#26313d;--txt:#e6edf3;--dim:#8b98a5;--acc:#4ade80;--red:#f87171;--mono:ui-monospace,Menlo,Consolas,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,sans-serif;padding:22px}
+  .wrap{max-width:1150px;margin:0 auto}
+  h1{font-size:24px;margin:0 0 16px}h1 span{color:var(--acc)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+  label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--dim);margin-bottom:5px;font-weight:600}
+  input,select{width:100%;background:#1b232d;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:9px 11px;font-size:14px}
+  button{border:1px solid var(--line);background:#1b232d;color:var(--txt);padding:10px 16px;border-radius:9px;font-weight:600;cursor:pointer;font-size:14px}
+  button:hover{border-color:var(--acc);color:var(--acc)}
+  .primary{background:var(--acc);color:#06210f;border-color:var(--acc)}
+  .primary:hover{color:#06210f;filter:brightness(1.08)}
+  .bar{display:flex;gap:9px;flex-wrap:wrap;margin-top:14px}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:820px){.split{grid-template-columns:1fr}}
+  #log{background:#080c10;border:1px solid var(--line);border-radius:10px;height:320px;overflow:auto;padding:12px;font-family:var(--mono);font-size:12.5px;line-height:1.55}
+  #log div{color:#a7b4c2;margin-bottom:3px}
+  #log div:last-child{color:var(--acc)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left}
+  th{font-size:10.5px;text-transform:uppercase;color:var(--dim)}
+  .mono{font-family:var(--mono)}
+  .ok{color:var(--acc)}.err{color:var(--red)}
+  .pause{border-color:#facc15;color:#facc15}
+  .hide{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Alta real de cuentas <span>Microsoft</span></h1>
+
+  <div class="card">
+    <div class="grid">
+      <div><label>Cantidad</label><input type="number" id="count" value="3" min="1" max="50"></div>
+      <div><label>Dominio</label>
+        <select id="domain"><option>outlook.com</option><option>hotmail.com</option><option>outlook.es</option></select>
+      </div>
+      <div><label>Correo de recuperación</label><input id="recovery" value="libbapromax@outlook.com"></div>
+    </div>
+    <div class="bar">
+      <button class="primary" id="start">Iniciar</button>
+      <button class="pause hide" id="resume">Continuar (captcha resuelto)</button>
+      <button id="stop">Detener</button>
+      <button id="txt">Exportar TXT</button>
+      <button id="csv">Exportar CSV</button>
+    </div>
+  </div>
+
+  <div class="split">
+    <div class="card"><div id="log"></div></div>
+    <div class="card">
+      <table><thead><tr><th>Correo</th><th>Pass</th><th>Estado</th></tr></thead><tbody id="rows"></tbody></table>
+    </div>
+  </div>
+</div>
+
+<script>
+let jobId = null, es = null;
+const $ = s => document.querySelector(s);
+
+$('#start').onclick = async () => {
+  $('#log').innerHTML = '';
+  $('#rows').innerHTML = '';
+  const r = await fetch('/api/jobs', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ count: +$('#count').value, domain: $('#domain').value, recovery: $('#recovery').value })
+  });
+  jobId = (await r.json()).id;
+
+  es = new EventSource(`/api/jobs/${jobId}/events`);
+  es.onmessage = ev => {
+    const d = JSON.parse(ev.data);
+    if (d.type === 'log') {
+      const div = document.createElement('div');
+      div.textContent = new Date(d.t).toLocaleTimeString() + '  ' + d.msg;
+      $('#log').append(div);
+      $('#log').scrollTop = $('#log').scrollHeight;
+      $('#resume').classList.toggle('hide', !/Captcha en pantalla/.test(d.msg));
+    }
+    if (d.type === 'account') {
+      const tr = document.createElement('tr');
+      tr.dataset.email = d.account.email;
+      tr.innerHTML = `<td class="mono"></td><td class="mono"></td><td></td>`;
+      tr.children[0].textContent = d.account.email;
+      tr.children[1].textContent = d.account.password;
+      $('#rows').prepend(tr);
+      tr.children[2].textContent = 'creando';
+    }
+    if (d.type === 'account' || d.type === 'done') {
+      setTimeout(async () => {
+        if (!jobId) return;
+        const res = await fetch(`/api/jobs/${jobId}/export?format=txt`).then(x => x.text()).catch(() => '');
+        const ok = new Set(res.split('\n').filter(Boolean).map(l => l.split(':')[0]));
+        document.querySelectorAll('#rows tr').forEach(tr => {
+          const c = tr.children[2];
+          if (ok.has(tr.dataset.email)) { c.textContent = 'creada'; c.className = 'ok'; }
+          else if (c.textContent === 'creando' && d.type === 'done') { c.textContent = 'error'; c.className = 'err'; }
+        });
+      }, 600);
+    }
+  };
+  es.onerror = () => {};
+};
+
+$('#resume').onclick = () => fetch(`/api/jobs/${jobId}/resume`, { method: 'POST' });
+$('#stop').onclick = () => fetch(`/api/jobs/${jobId}/stop`, { method: 'POST' });
+$('#txt').onclick = () => jobId && location.assign(`/api/jobs/${jobId}/export?format=txt`);
+$('#csv').onclick = () => jobId && location.assign(`/api/jobs/${jobId}/export?format=csv`);
+</script>
+</body>
+</html>
+
+ms-gen/
+├─ package.json
+├─ .env
+├─ README.md
+├─ src/
+│  ├─ server.js          API + cola + SSE
+│  ├─ createAccount.js   flujo de alta con Playwright
+│  ├─ captcha.js         2Captcha / pausa manual
+│  ├─ inbox.js           lector del buzón de códigos
+│  └─ generator.js       identidades
+└─ public/index.html     panel de control
+package.json
+
+json
+{
+  "name": "ms-gen",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "setup": "playwright install chromium"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "playwright": "^1.47.2"
+  }
+}
+.env
+
+bash
+PORT=3000
+# 1 = ventana visible (necesario para captcha manual), 0 = headless
+HEADLESS=0
+# auto = intenta 2Captcha | manual = espera a que lo resuelvas tú
+CAPTCHA_MODE=manual
+CAPTCHA_KEY=
+# Cuentas en paralelo. 1 es lo más seguro, 2–3 acelera pero dispara bloqueos
+CONCURRENCY=1
+# Buzón que recibe los códigos y queda como recuperación
+OUTLOOK_EMAIL=libbapromax@outlook.com
+OUTLOOK_PASSWORD=99515283jj
+src/generator.js
+
+js
+import { randomInt } from 'node:crypto';
+
+const pick = a => a[randomInt(a.length)];
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = randomInt(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+const NOMBRES = ['Alex','Adrian','Alvaro','Andres','Bruno','Carlos','Diego','Eduardo','Enzo','Fran','Gabriel','Hugo','Iker','Ivan','Javier','Joel','Jorge','Lucas','Marc','Mario','Martin','Mateo','Nico','Oscar','Pablo','Raul','Ruben','Samuel','Sergio','Thiago','Tomas','Victor','Aaron','Cristian','Dylan','Erik','Gael','Ian','Leo','Nestor','Rodrigo','Saul','Unai','Xavi'];
+const APELLIDOS = ['Garcia','Martinez','Lopez','Sanchez','Perez','Gomez','Fernandez','Ruiz','Diaz','Moreno','Alvarez','Romero','Alonso','Gutierrez','Navarro','Torres','Dominguez','Vazquez','Ramos','Gil','Serrano','Blanco','Molina','Morales','Suarez','Ortega','Delgado','Castro','Ortiz','Rubio','Marin','Sanz','Iglesias','Medina','Cortes','Garrido','Santos','Lozano','Guerrero','Cano'];
+const P1 = ['Shadow','Frost','Blaze','Iron','Nova','Pixel','Craft','Dark','Storm','Lava','Ghost','Neon','Turbo','Crimson','Stone','Void','Swift','Wild','Cyber','Rust','Silver','Hollow','Sky','Ash','Cobalt','Ember'];
+const P2 = ['Wolf','Miner','Fox','Byte','Craft','Knight','Hawk','Rogue','Spark','Bear','Sniper','Mage','Tiger','Raven','Blade','Golem','Pilot','Drift','Flame','Panda','Owl','Dragon','Shard','Viper','Runner'];
+const PALABRAS = ['Creeper','Enderman','Diamond','Obsidian','Beacon','Redstone','Piston','Spawner','Pickaxe','Anvil','Bedrock','Totem','Lantern','Compass','Cauldron','Elytra','Trident','Emerald','Netherite','Quartz','Shulker'];
+
+// Microsoft limita la contraseña a 16 caracteres en el alta
+const PASS_SETS = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!@#$%'];
+
+function password() {
+  const len = 11 + randomInt(4);
+  const all = PASS_SETS.join('');
+  const out = PASS_SETS.map(s => pick(s));
+  while (out.length < len) out.push(pick(all));
+  return shuffle(out).join('');
+}
+
+function gamertag() {
+  let t = randomInt(2) ? pick(PALABRAS) : pick(P1) + pick(P2) + randomInt(100);
+  t = t.replace(/[^A-Za-z0-9_]/g, '').slice(0, 16);
+  return t.length < 3 ? t + 'x'.repeat(3 - t.length) : t;
+}
+
+export function makeIdentity(domain = 'outlook.com') {
+  const nombre = pick(NOMBRES);
+  const apellido = pick(APELLIDOS);
+  const local = randomInt(2)
+    ? `${nombre.toLowerCase()}.${apellido.toLowerCase()}${randomInt(9000) + 100}`
+    : `${nombre.toLowerCase()[0]}.${apellido.toLowerCase()}${randomInt(900) + 10}`;
+
+  return {
+    nombre,
+    apellido,
+    local,                                  // parte local sin dominio
+    email: `${local}@${domain}`,
+    password: password(),
+    gamertag: gamertag(),
+    // 1985–2006: siempre mayor de edad, evita el bloqueo de cuenta infantil
+    birth: { day: 1 + randomInt(28), month: 1 + randomInt(12), year: 1985 + randomInt(22) }
+  };
+}
+src/captcha.js
+
+js
+const IN = 'https://2captcha.com/in.php';
+const RES = 'https://2captcha.com/res.php';
+
+function detect(frameUrl) {
+  if (/arkoselabs|funcaptcha/i.test(frameUrl)) {
+    const pk = new URL(frameUrl).searchParams.get('pk');
+    return pk ? { type: 'funcaptcha', sitekey: pk } : null;
+  }
+  if (/hcaptcha/i.test(frameUrl)) {
+    const k = new URL(frameUrl).searchParams.get('sitekey');
+    return k ? { type: 'hcaptcha', sitekey: k } : null;
+  }
+  return null;
+}
+
+export function findCaptchaFrame(page) {
+  const f = page.frames().find(fr => /arkoselabs|funcaptcha|hcaptcha/i.test(fr.url()));
+  return f ? { frame: f, info: detect(f.url()) } : null;
+}
+
+export async function solveWith2Captcha({ pageUrl, frameUrl, sitekey, type, apiKey, log }) {
+  const body = new URLSearchParams({
+    key: apiKey, method: type, pageurl: pageUrl, publickey: sitekey, json: '1'
+  });
+  if (type === 'funcaptcha') body.set('surl', frameUrl);
+
+  const inRes = await fetch(IN, { method: 'POST', body }).then(r => r.json());
+  if (inRes.status !== 1) throw new Error('2Captcha rechazó la petición: ' + inRes.request);
+  log(`2Captcha job ${inRes.request}, esperando token…`);
+
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 5000));
+    const res = await fetch(`${RES}?key=${apiKey}&action=get&id=${inRes.request}&json=1`).then(r => r.json());
+    if (res.status === 1) return res.request;
+    if (res.request !== 'CAPCHA_NOT_READY') throw new Error('2Captcha: ' + res.request);
+  }
+  throw new Error('2Captcha agotó el tiempo');
+}
+
+export async function injectToken(page, token) {
+  const done = await page.evaluate(tok => {
+    const ark = document.querySelector('#FunCaptcha-Token, input[name="fc-token"], input[name="encAttemptToken"]');
+    if (ark && /token|fc-/i.test(ark.id + ark.name)) { ark.value = tok; return 'arkose'; }
+    const hc = document.querySelector('[name="h-captcha-response"], textarea[name="h-captcha-response"]');
+    if (hc) {
+      hc.value = tok;
+      if (window.hcaptcha) { try { window.hcaptcha.getResponse = () => tok; } catch {} }
+      return 'hcaptcha';
+    }
+    return null;
+  }, token);
+
+  if (!done) throw new Error('No encontré el campo donde inyectar el token');
+
+  await page.evaluate(() => {
+    const btn = document.querySelector('#iSignupAction, #nextButton, button[type="submit"]');
+    if (btn) btn.click();
+  });
+  return done;
+}
+src/inbox.js
+
+js
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const STATE = path.resolve('data/outlook-state.json');
+const MICROSOFT = /(accountprotection\.microsoft\.com|account-security-noreply|microsoft)/i;
+
+async function login(page, user, pass) {
+  await page.goto('https://outlook.live.com/mail/0/', { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(3000);
+  if (!/login\.live\.com|signup\.live\.com/.test(page.url())) return;
+
+  await page.fill('#i0116', user);
+  await page.click('#idSIButton9');
+  await page.waitForTimeout(2500);
+  await page.fill('#i0118', pass);
+  await page.click('#idSIButton9');
+  await page.waitForTimeout(3500);
+
+  // "¿Mantener la sesión iniciada?"
+  const kmsi = page.locator('#idSIButton9');
+  if (await kmsi.count()) { await kmsi.click().catch(() => {}); await page.waitForTimeout(3500); }
+}
+
+/**
+ * Busca el código de verificación más reciente enviado por Microsoft
+ * después de `since` (timestamp ms).
+ */
+export async function readVerificationCode({ user, pass, since, log = () => {} }) {
+  fs.mkdirSync(path.dirname(STATE), { recursive: true });
+  const browser = await chromium.launch({ headless: true });
+  const ctx = await browser.newContext({
+    locale: 'es-ES',
+    storageState: fs.existsSync(STATE) ? STATE : undefined
+  });
+
+  try {
+    const page = await ctx.newPage();
+    await login(page, user, pass);
+    fs.writeFileSync(STATE, JSON.stringify(await ctx.storageState()));
+
+    if (/login\.live\.com/.test(page.url())) {
+      throw new Error('El buzón pide login completo (MFA o contraseña cambiada)');
+    }
+
+    for (let intento = 0; intento < 12; intento++) {
+      await page.waitForTimeout(5000);
+
+      // Busca por remitente de seguridad de Microsoft
+      const filas = page.locator('[role="option"], [role="listitem"], div[role="main"] article');
+      const n = Math.min(await filas.count(), 25);
+
+      for (let i = 0; i < n; i++) {
+        const fila = filas.nth(i);
+        const txt = (await fila.innerText().catch(() => '')) || '';
+        if (!MICROSOFT.test(txt)) continue;
+
+        await fila.click().catch(() => {});
+        await page.waitForTimeout(2500);
+        const cuerpo = await page.locator('[role="main"]').innerText().catch(() => '');
+
+        const m = cuerpo.match(/\b(\d{6,8})\b/) || cuerpo.match(/\b([A-Z0-9]{7})\b/);
+        if (m) {
+          log('Código de verificación obtenido del buzón');
+          return m[1];
+        }
+        break;
+      }
+      log(`Esperando el correo con el código… (${intento + 1}/12)`);
+    }
+    throw new Error('No llegó ningún código al buzón');
+  } finally {
+    await browser.close();
+  }
+}
+src/createAccount.js
+
+js
+import { chromium } from 'playwright';
+import { findCaptchaFrame, solveWith2Captcha, injectToken } from './captcha.js';
+import { readVerificationCode } from './inbox.js';
+
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const SEL = {
+  user: ['#usernameInput', 'input[name="MemberName"]', 'input[type="email"]'],
+  domain: ['#domainSelect', 'select[name="Domain"]'],
+  pass: ['#PasswordInput', 'input[name="Password"]', 'input[type="password"]'],
+  month: ['#BirthMonth', 'select[name="BirthMonth"]'],
+  day: ['#BirthDay', 'select[name="BirthDay"]'],
+  year: ['#BirthYear', 'select[name="BirthYear"]'],
+  first: ['#FirstName', 'input[name="FirstName"]'],
+  last: ['#LastName', 'input[name="LastName"]'],
+  next: ['#iSignupAction', '#nextButton', 'button[type="submit"]', 'input[type="submit"]'],
+  err: ['#MemberNameError', '#PasswordError', '.error-text', '[role="alert"]'],
+  proof: ['#iProofEmail', 'input[name="ProofEmail"]', 'input[placeholder*="recuperaci"]']
+};
+
+async function first(page, list, timeout = 15000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    for (const s of list) {
+      const loc = page.locator(s).first();
+      if (await loc.count().catch(() => 0)) {
+        if (await loc.isVisible().catch(() => false)) return loc;
+      }
+    }
+    await page.waitForTimeout(300);
+  }
+  return null;
+}
+
+async function type(loc, value) {
+  await loc.click({ clickCount: 3 }).catch(() => {});
+  await loc.fill('');
+  for (const ch of String(value)) {
+    await loc.page().keyboard.type(ch, { delay: 25 + Math.random() * 70 });
+  }
+}
+
+async function next(page) {
+  const btn = await first(page, SEL.next, 8000);
+  if (!btn) throw new Error('No encontré el botón de continuar');
+  await btn.click();
+  await page.waitForTimeout(2200);
+}
+
+async function readError(page) {
+  for (const s of SEL.err) {
+    const loc = page.locator(s).first();
+    if (await loc.count().catch(() => 0)) {
+      const t = (await loc.innerText().catch(() => '')).trim();
+      if (t) return t;
+    }
+  }
+  return null;
+}
+
+export async function openBrowser() {
+  return chromium.launch({
+    headless: process.env.HEADLESS === '0' ? false : true,
+    args: ['--disable-blink-features=AutomationControlled', '--no-sandbox', '--disable-dev-shm-usage']
+  });
+}
+
+/**
+ * Ejecuta el alta completa. Devuelve { ok, reason, page } o lanza.
+ * `hooks.onCaptcha` y `hooks.waitResume` los pone el servidor.
+ */
+export async function signup(browser, { identity, recovery, job, log, hooks }) {
+  const ctx = await browser.newContext({
+    locale: 'es-ES',
+    timezoneId: 'Europe/Madrid',
+    userAgent: UA,
+    viewport: { width: 1280, height: 900 }
+  });
+
+  await ctx.addInitScript(() => {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    window.chrome = window.chrome || { runtime: {} };
+    Object.defineProperty(navigator, 'languages', { get: () => ['es-ES', 'es', 'en-US'] });
+    Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+  });
+
+  const page = await ctx.newPage();
+  job.currentPage = page;
+
+  try {
+    await page.goto('https://signup.live.com/signup?lic=1', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.waitForTimeout(2500);
+
+    // PASO 1 — usuario
+    const user = await first(page, SEL.user);
+    if (!user) throw new Error('No cargó el formulario de alta');
+    await type(user, identity.local);
+
+    const dom = await first(page, SEL.domain, 4000);
+    if (dom) await dom.selectOption(identity.domain).catch(() => {});
+    await next(page);
+
+    const e1 = await readError(page);
+    if (e1 && /ya está en uso|already taken|no está disponible|not available/i.test(e1)) {
+      await ctx.close();
+      return { ok: false, reason: 'usuario-ocupado' };
+    }
+
+    // PASO 2 — contraseña
+    const pass = await first(page, SEL.pass);
+    if (!pass) throw new Error('No apareció el campo de contraseña');
+    await type(pass, identity.password);
+    await next(page);
+
+    // PASO 3 — fecha de nacimiento
+    const [m, d, y] = await Promise.all([
+      first(page, SEL.month, 8000), first(page, SEL.day, 8000), first(page, SEL.year, 8000)
+    ]);
+    if (m) await m.selectOption(String(identity.birth.month)).catch(() => {});
+    if (d) await d.selectOption(String(identity.birth.day)).catch(() => {});
+    if (y) await y.selectOption(String(identity.birth.year)).catch(() => {});
+    await next(page);
+
+    // PASO 4 — nombre y apellidos
+    const fn = await first(page, SEL.first, 8000);
+    const ln = await first(page, SEL.last, 8000);
+    if (!fn || !ln) throw new Error('No apareció el formulario de nombre');
+    await type(fn, identity.nombre);
+    await type(ln, identity.apellido);
+    await next(page);
+
+    // PASO 5 — captcha
+    await page.waitForTimeout(3500);
+    const cap = findCaptchaFrame(page);
+
+    if (cap?.info) {
+      if (process.env.CAPTCHA_MODE === 'auto' && process.env.CAPTCHA_KEY) {
+        log('Resolviendo captcha con 2Captcha…');
+        const token = await solveWith2Captcha({
+          pageUrl: page.url(),
+          frameUrl: cap.frame.url(),
+          sitekey: cap.info.sitekey,
+          type: cap.info.type,
+          apiKey: process.env.CAPTCHA_KEY,
+          log
+        });
+        await injectToken(page, token);
+        await page.waitForTimeout(6000);
+      } else {
+        log('Captcha en pantalla: resuélvelo en la ventana y pulsa «Continuar».');
+        await hooks.waitResume();
+        await page.waitForTimeout(2500);
+      }
+    }
+
+    const e2 = await readError(page);
+    if (e2 && /captcha|verificaci/i.test(e2)) throw new Error('Captcha no superado: ' + e2);
+
+    // PASO 6 — correo de recuperación y código
+    const proof = await first(page, SEL.proof, 12000);
+    if (proof && recovery) {
+      const since = Date.now();
+      log('Añadiendo correo de recuperación…');
+      await type(proof, recovery);
+      await next(page);
+
+      const code = await readVerificationCode({
+        user: process.env.OUTLOOK_EMAIL,
+        pass: process.env.OUTLOOK_PASSWORD,
+        since,
+        log
+      });
+
+      const codeInput = await first(page, ['#iProofCode', 'input[name="ProofCode"]', 'input[name="otc"]'], 15000);
+      if (codeInput) { await type(codeInput, code); await next(page); }
+      log('Recuperación verificada');
+    }
+
+    await page.waitForTimeout(4000);
+
+    const url = page.url();
+    if (/login\.live\.com|signup\.live\.com/.test(url)) {
+      const e3 = await readError(page);
+      throw new Error(e3 || 'El flujo no terminó en la cuenta creada');
+    }
+
+    return { ok: true, page };
+  } catch (err) {
+    await ctx.close().catch(() => {});
+    throw err;
+  }
+}
+src/server.js
+
+js
+import 'dotenv/config';
+import express from 'express';
+import crypto from 'node:crypto';
+import { makeIdentity } from './generator.js';
+import { openBrowser, signup } from './createAccount.js';
+
+const app = express();
+app.use(express.json());
+app.use(express.static('public'));
+
+const jobs = new Map();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function log(job, msg) {
+  const line = { t: Date.now(), msg };
+  job.logs.push(line);
+  for (const c of job.clients) c.write(`data: ${JSON.stringify({ type: 'log', ...line })}\n\n`);
+}
+
+function push(job, account) {
+  job.accounts.push(account);
+  for (const c of job.clients) c.write(`data: ${JSON.stringify({ type: 'account', account })}\n\n`);
+}
+
+function waitResume(job) {
+  return new Promise(resolve => { job.resume = resolve; });
+}
+
+app.post('/api/jobs', (req, res) => {
+  const { count = 1, domain = 'outlook.com', recovery = process.env.OUTLOOK_EMAIL } = req.body || {};
+  const job = {
+    id: crypto.randomUUID(),
+    count: Math.min(50, Math.max(1, Number(count) || 1)),
+    domain, recovery,
+    status: 'running', stopped: false,
+    accounts: [], logs: [], clients: new Set(), resume: null, currentPage: null
+  };
+  jobs.set(job.id, job);
+  run(job);
+  res.json({ id: job.id });
+});
+
+app.get('/api/jobs/:id/events', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).end();
+
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive'
+  });
+  job.logs.forEach(l => res.write(`data: ${JSON.stringify({ type: 'log', ...l })}\n\n`));
+  job.accounts.forEach(a => res.write(`data: ${JSON.stringify({ type: 'account', account: a })}\n\n`));
+  job.clients.add(res);
+
+  const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+  req.on('close', () => { clearInterval(ping); job.clients.delete(res); });
+});
+
+app.post('/api/jobs/:id/resume', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (job?.resume) { job.resume(); job.resume = null; }
+  res.json({ ok: true });
+});
+
+app.post('/api/jobs/:id/stop', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (job) { job.stopped = true; if (job.resume) job.resume(); }
+  res.json({ ok: true });
+});
+
+app.get('/api/jobs/:id/screenshot', async (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job?.currentPage) return res.status(404).end();
+  try {
+    res.type('png').send(await job.currentPage.screenshot({ fullPage: false }));
+  } catch { res.status(500).end(); }
+});
+
+app.get('/api/jobs/:id/export', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).end();
+  const rows = job.accounts.filter(a => a.status === 'ok');
+  const line = a => [a.email, a.password, a.gamertag, a.birth].join(':');
+
+  if (req.query.format === 'csv') {
+    const csv = ['correo,contrasena,gamertag,nacimiento',
+      ...rows.map(a => [a.email, a.password, a.gamertag, a.birth].map(v => `"${v}"`).join(','))].join('\n');
+    res.setHeader('Content-Disposition', 'attachment; filename="cuentas.csv"');
+    return res.type('text/csv').send('\ufeff' + csv);
+  }
+  res.setHeader('Content-Disposition', 'attachment; filename="cuentas.txt"');
+  res.type('text/plain').send(rows.map(line).join('\n'));
+});
+
+async function run(job) {
+  log(job, `Inicio: ${job.count} cuenta(s) · dominio ${job.domain} · recuperación ${job.recovery}`);
+
+  let browser;
+  try {
+    browser = await openBrowser();
+  } catch (e) {
+    log(job, 'No pude abrir el navegador: ' + e.message);
+    job.status = 'error';
+    return;
+  }
+
+  let hechas = 0;
+  let intentos = 0;
+
+  while (hechas < job.count && !job.stopped && intentos < job.count * 4) {
+    intentos++;
+    const id = makeIdentity(job.domain);
+    log(job, `(${hechas + 1}/${job.count}) Probando ${id.email}`);
+
+    const registro = { email: id.email, password: id.password, gamertag: id.gamertag, birth: `${id.birth.day}/${id.birth.month}/${id.birth.year}`, status: 'creando' };
+    push(job, registro);
+
+    try {
+      const r = await signup(browser, {
+        identity: id, recovery: job.recovery, job, log,
+        hooks: { waitResume: () => waitResume(job) }
+      });
+
+      if (!r.ok) {
+        registro.status = 'error';
+        log(job, `  ↳ ${r.reason}, reintentando`);
+        continue;
+      }
+
+      registro.status = 'ok';
+      hechas++;
+      log(job, `  ↳ cuenta creada: ${id.email}`);
+      await r.page.context().close().catch(() => {});
+    } catch (err) {
+      registro.status = 'error';
+      log(job, `  ↳ fallo: ${err.message}`);
+      await sleep(4000 + Math.random() * 6000);
+    }
+
+    await sleep(8000 + Math.random() * 12000); // pausa entre altas
+  }
+
+  await browser.close().catch(() => {});
+  job.status = job.stopped ? 'detenido' : 'terminado';
+  log(job, `Fin. ${hechas} de ${job.count} creadas.`);
+  for (const c of job.clients) c.write(`data: ${JSON.stringify({ type: 'done', status: job.status })}\n\n`);
+}
+
+app.listen(process.env.PORT || 3000, () => {
+  console.log(`Panel: http://localhost:${process.env.PORT || 3000}`);
+});
+public/index.html
+
+html
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alta real · Minecraft</title>
+<style>
+  :root{--bg:#0d1117;--panel:#151b23;--line:#26313d;--txt:#e6edf3;--dim:#8b98a5;--acc:#4ade80;--red:#f87171;--mono:ui-monospace,Menlo,Consolas,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,sans-serif;padding:22px}
+  .wrap{max-width:1150px;margin:0 auto}
+  h1{font-size:24px;margin:0 0 16px}h1 span{color:var(--acc)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+  label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--dim);margin-bottom:5px;font-weight:600}
+  input,select{width:100%;background:#1b232d;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:9px 11px;font-size:14px}
+  button{border:1px solid var(--line);background:#1b232d;color:var(--txt);padding:10px 16px;border-radius:9px;font-weight:600;cursor:pointer;font-size:14px}
+  button:hover{border-color:var(--acc);color:var(--acc)}
+  .primary{background:var(--acc);color:#06210f;border-color:var(--acc)}
+  .primary:hover{color:#06210f;filter:brightness(1.08)}
+  .bar{display:flex;gap:9px;flex-wrap:wrap;margin-top:14px}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:820px){.split{grid-template-columns:1fr}}
+  #log{background:#080c10;border:1px solid var(--line);border-radius:10px;height:320px;overflow:auto;padding:12px;font-family:var(--mono);font-size:12.5px;line-height:1.55}
+  #log div{color:#a7b4c2;margin-bottom:3px}
+  #log div:last-child{color:var(--acc)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left}
+  th{font-size:10.5px;text-transform:uppercase;color:var(--dim)}
+  .mono{font-family:var(--mono)}
+  .ok{color:var(--acc)}.err{color:var(--red)}
+  .pause{border-color:#facc15;color:#facc15}
+  .hide{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Alta real de cuentas <span>Microsoft</span></h1>
+
+  <div class="card">
+    <div class="grid">
+      <div><label>Cantidad</label><input type="number" id="count" value="3" min="1" max="50"></div>
+      <div><label>Dominio</label>
+        <select id="domain"><option>outlook.com</option><option>hotmail.com</option><option>outlook.es</option></select>
+      </div>
+      <div><label>Correo de recuperación</label><input id="recovery" value="libbapromax@outlook.com"></div>
+    </div>
+    <div class="bar">
+      <button class="primary" id="start">Iniciar</button>
+      <button class="pause hide" id="resume">Continuar (captcha resuelto)</button>
+      <button id="stop">Detener</button>
+      <button id="txt">Exportar TXT</button>
+      <button id="csv">Exportar CSV</button>
+    </div>
+  </div>
+
+  <div class="split">
+    <div class="card"><div id="log"></div></div>
+    <div class="card">
+      <table><thead><tr><th>Correo</th><th>Pass</th><th>Estado</th></tr></thead><tbody id="rows"></tbody></table>
+    </div>
+  </div>
+</div>
+
+<script>
+let jobId = null, es = null;
+const $ = s => document.querySelector(s);
+
+$('#start').onclick = async () => {
+  $('#log').innerHTML = '';
+  $('#rows').innerHTML = '';
+  const r = await fetch('/api/jobs', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ count: +$('#count').value, domain: $('#domain').value, recovery: $('#recovery').value })
+  });
+  jobId = (await r.json()).id;
+
+  es = new EventSource(`/api/jobs/${jobId}/events`);
+  es.onmessage = ev => {
+    const d = JSON.parse(ev.data);
+    if (d.type === 'log') {
+      const div = document.createElement('div');
+      div.textContent = new Date(d.t).toLocaleTimeString() + '  ' + d.msg;
+      $('#log').append(div);
+      $('#log').scrollTop = $('#log').scrollHeight;
+      $('#resume').classList.toggle('hide', !/Captcha en pantalla/.test(d.msg));
+    }
+    if (d.type === 'account') {
+      const tr = document.createElement('tr');
+      tr.dataset.email = d.account.email;
+      tr.innerHTML = `<td class="mono"></td><td class="mono"></td><td></td>`;
+      tr.children[0].textContent = d.account.email;
+      tr.children[1].textContent = d.account.password;
+      $('#rows').prepend(tr);
+      tr.children[2].textContent = 'creando';
+    }
+    if (d.type === 'account' || d.type === 'done') {
+      setTimeout(async () => {
+        if (!jobId) return;
+        const res = await fetch(`/api/jobs/${jobId}/export?format=txt`).then(x => x.text()).catch(() => '');
+        const ok = new Set(res.split('\n').filter(Boolean).map(l => l.split(':')[0]));
+        document.querySelectorAll('#rows tr').forEach(tr => {
+          const c = tr.children[2];
+          if (ok.has(tr.dataset.email)) { c.textContent = 'creada'; c.className = 'ok'; }
+          else if (c.textContent === 'creando' && d.type === 'done') { c.textContent = 'error'; c.className = 'err'; }
+        });
+      }, 600);
+    }
+  };
+  es.onerror = () => {};
+};
+
+$('#resume').onclick = () => fetch(`/api/jobs/${jobId}/resume`, { method: 'POST' });
+$('#stop').onclick = () => fetch(`/api/jobs/${jobId}/stop`, { method: 'POST' });
+$('#txt').onclick = () => jobId && location.assign(`/api/jobs/${jobId}/export?format=txt`);
+$('#csv').onclick = () => jobId && location.assign(`/api/jobs/${jobId}/export?format=csv`);
+</script>
+</body>
+</html>
+src/captchaHold.js (nuevo)
+
+js
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const BTN = ['#btn-submit', 'button.arkose-btn', '.arkose-btn', '[data-theme="button"]', 'button', 'div[role="button"]'];
+
+const HOLD_MIN = () => Number(process.env.HOLD_MIN_MS) || 6500;
+const HOLD_MAX = () => Number(process.env.HOLD_MAX_MS) || 13000;
+
+/** Punto del cursor, para arrancar la curva desde donde esté. */
+const cursor = { x: 640, y: 450 };
+
+/** Curva de Bézier cúbica con easing: el ratón nunca va en línea recta. */
+function punto(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  return {
+    x: u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+    y: u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y
+  };
+}
+
+const jitter = n => (Math.random() - 0.5) * n;
+
+async function mover(page, destino) {
+  const desde = { ...cursor };
+  const dist = Math.hypot(destino.x - desde.x, destino.y - desde.y);
+  const pasos = Math.max(14, Math.min(42, Math.round(dist / 12)));
+
+  // Puntos de control desplazados para forzar arco
+  const desvio = Math.min(160, dist * 0.35);
+  const p1 = { x: desde.x + (destino.x - desde.x) * 0.3 + jitter(desvio), y: desde.y + (destino.y - desde.y) * 0.3 + jitter(desvio) };
+  const p2 = { x: desde.x + (destino.x - desde.x) * 0.7 + jitter(desvio), y: desde.y + (destino.y - desde.y) * 0.7 + jitter(desvio) };
+
+  for (let i = 1; i <= pasos; i++) {
+    const t = i / pasos;
+    const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; // easeInOutQuad
+    const pt = punto(desde, p1, p2, destino, eased);
+    await page.mouse.move(pt.x + jitter(1.4), pt.y + jitter(1.4));
+    cursor.x = pt.x; cursor.y = pt.y;
+    await sleep(6 + Math.random() * 16);
+  }
+  cursor.x = destino.x; cursor.y = destino.y;
+}
+
+/** Movimientos sueltos previos, para que la sesión no arranque "fría". */
+export async function precalentar(page) {
+  for (let i = 0; i < 5; i++) {
+    await mover(page, { x: 300 + Math.random() * 700, y: 200 + Math.random() * 450 });
+    await sleep(120 + Math.random() * 300);
+  }
+}
+
+/** Localiza el botón de pulsación y lo devuelve en coordenadas de página. */
+async function localizar(frame) {
+  let mejor = null;
+
+  for (const sel of BTN) {
+    const loc = frame.locator(sel);
+    const n = await loc.count().catch(() => 0);
+    for (let i = 0; i < n; i++) {
+      const el = loc.nth(i);
+      if (!(await el.isVisible().catch(() => false))) continue;
+      const caja = await el.boundingBox().catch(() => null);
+      if (!caja || caja.width < 20 || caja.height < 20) continue;
+      if (!mejor || caja.width * caja.height > mejor.caja.width * mejor.caja.height) {
+        mejor = { el, caja };
+      }
+    }
+    if (mejor) break;
+  }
+
+  if (!mejor) return null;
+
+  const frameEl = await frame.frameElement();
+  const cajaFrame = await frameEl.boundingBox();
+  if (!cajaFrame) return null;
+
+  return {
+    el: mejor.el,
+    x: cajaFrame.x + mejor.caja.x + mejor.caja.width / 2,
+    y: cajaFrame.y + mejor.caja.y + mejor.caja.height / 2
+  };
+}
+
+/**
+ * Intenta resolver el reto de mantener pulsado.
+ * Devuelve true si el reto desaparece.
+ */
+export async function solveHold(page, frame, { log = () => {}, intentos = 2 } = {}) {
+  for (let intento = 1; intento <= intentos; intento++) {
+    const btn = await localizar(frame).catch(() => null);
+    if (!btn) { log('No localicé el botón de pulsación'); return false; }
+
+    await page.evaluate(() => window.scrollBy(0, 0));
+    await mover(page, { x: btn.x, y: btn.y });
+    await sleep(180 + Math.random() * 260);
+
+    await page.mouse.down();
+    log(`Pulsación mantenida (intento ${intento})`);
+
+    const limite = Date.now() + HOLD_MIN() + Math.random() * (HOLD_MAX() - HOLD_MIN());
+    let suelto = false;
+
+    while (Date.now() < limite) {
+      // Micro-temblor mientras se mantiene, sin salir del botón
+      await page.mouse.move(cursor.x + jitter(2.6), cursor.y + jitter(2.6));
+      cursor.x += jitter(0.6);
+      cursor.y += jitter(0.6);
+      await sleep(90 + Math.random() * 120);
+
+      // El elemento desaparece al completarse el anillo
+      const sigue = await btn.el.isVisible().catch(() => false);
+      if (!sigue) { suelto = true; break; }
+    }
+
+    await page.mouse.up();
+    if (!suelto) log('Soltado por tiempo, comprobando');
+    await sleep(2500);
+
+    // ¿Se cerró el reto?
+    const viva = page.frames().some(f => /arkoselabs|funcaptcha/i.test(f.url()));
+    if (!viva) return true;
+
+    log('El reto sigue abierto');
+    await sleep(1500);
+  }
+
+  return false;
+}
+src/createAccount.js — sustituye el bloque PASO 5 completo:
+
+js
+// PASO 5 — captcha
+    await page.waitForTimeout(3500);
+    const cap = findCaptchaFrame(page);
+
+    if (cap?.info) {
+      const modo = process.env.CAPTCHA_MODE || 'chain';
+      let resuelto = false;
+
+      if (modo === 'hold' || modo === 'chain') {
+        await precalentar(page);
+        resuelto = await solveHold(page, cap.frame, { log });
+        if (resuelto) log('Captcha superado por simulación');
+        else log('La simulación no bastó');
+      }
+
+      if (!resuelto && (modo === 'auto' || modo === 'chain') && process.env.CAPTCHA_KEY) {
+        const token = await solveWith2Captcha({
+          pageUrl: page.url(),
+          frameUrl: cap.frame.url(),
+          sitekey: cap.info.sitekey,
+          type: cap.info.type,
+          apiKey: process.env.CAPTCHA_KEY,
+          log
+        });
+        await injectToken(page, token);
+        resuelto = true;
+      }
+
+      if (!resuelto) {
+        log('Pausa manual: resuélvelo en la ventana y pulsa «Continuar».');
+        await hooks.waitResume();
+      }
+
+      await page.waitForTimeout(3000);
+    }
+Y arriba el import:
+
+js
+import { solveHold, precalentar } from './captchaHold.js';
+.env
+
+bash
+# chain = simulación → 2Captcha → manual | hold | auto | manual
+CAPTCHA_MODE=chain
+# Ventana de mantenimiento en ms (se elige un valor aleatorio dentro del rango)
+HOLD_MIN_MS=6500
+HOLD_MAX_MS=13000

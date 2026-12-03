@@ -1,0 +1,28 @@
+{
+  "transferTarget": "sm39",
+  "teleportPlayer": "Jamstos",
+  "lastSource": {
+    "host": "play.lbsg.net",
+    "port": 19132
+  },
+  "master": "Jamstos",
+  "teleportCommand": "/tpa {player}",
+  "follow": true,
+  "wander": false,
+  "attack": true,
+  "keepDistance": 3,
+  "attackRadius": 5,
+  "attackDamage": 6,
+  "diamonds": 16,
+  "orbit": true,
+  "orbitRadius": 3,
+  "orbitReach": 4.5,
+  "exclude": [],
+  "autoEscape": false,
+  "escapeHp": 3,
+  "escapeCommand": "/hub",
+  "flyCommand": "",
+  "flyDuration": 10,
+  "autoTpa": true,
+  "autoArmor": true
+}

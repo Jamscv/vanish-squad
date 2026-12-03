@@ -1,0 +1,6 @@
+{
+  "name": "Vanish Squad - Minecraft Bedrock Bot Controller",
+  "description": "Controlador multi-cuenta para bots guardaespaldas de Minecraft Bedrock Edition con autenticacion Xbox, transferencia de servidor, formacion en U y combate sincronizado.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

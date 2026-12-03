@@ -1,0 +1,17 @@
+{
+  "name": "vanish-bedrock-bot",
+  "version": "1.0.0",
+  "description": "Bot de Minecraft Bedrock Edition con autenticacion Xbox (codigo de dispositivo), transferencia de servidor y teletransporto, con panel de control.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "bedrock-protocol": "^3.61.0",
+    "express": "^4.21.2",
+    "prismarine-auth": "^3.1.1"
+  }
+}
