@@ -40,6 +40,98 @@ const PICKAXE_SCORES = {
   golden_pickaxe: 50,
   wooden_pickaxe: 35
 }
+const FOOD_SCORES = new Map([
+  ['golden_apple', 120], ['appleenchanted', 200], ['cooked_beef', 70], ['cooked_porkchop', 68],
+  ['cooked_mutton', 62], ['cooked_salmon', 58], ['cooked_chicken', 54], ['cooked_cod', 52],
+  ['bread', 48], ['baked_potato', 45], ['golden_carrot', 85], ['carrot', 30], ['apple', 28],
+  ['potato', 22], ['dried_kelp', 15]
+])
+const VEIN_DIRECTIONS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+
+function connectedVeinSize (world, start, patterns, stopAt = 1) {
+  if (!world?.isReady || !start || !(patterns instanceof Set)) return 0
+  const first = world.getBlockInfo(start.x, start.y, start.z)
+  if (!first?.solid || !patterns.has(String(first.name).replace(/^minecraft:/, ''))) return 0
+  const queue = [{ x: start.x, y: start.y, z: start.z }]
+  const visited = new Set([`${start.x},${start.y},${start.z}`])
+  for (let i = 0; i < queue.length; i++) {
+    if (queue.length >= stopAt) return queue.length
+    const block = queue[i]
+    for (const [dx, dy, dz] of VEIN_DIRECTIONS) {
+      const x = block.x + dx, y = block.y + dy, z = block.z + dz
+      const key = `${x},${y},${z}`
+      if (visited.has(key)) continue
+      visited.add(key)
+      const neighbor = world.getBlockInfo(x, y, z)
+      if (neighbor?.solid && patterns.has(String(neighbor.name).replace(/^minecraft:/, ''))) queue.push({ x, y, z })
+    }
+  }
+  return queue.length
+}
+
+function autoEatTick (player, now = Date.now()) {
+  if (!player._amAutoEat || !player.upstream || player._runtimeId == null || !player._proxyInventory) return false
+  if (player._tpmineEatingUntil > now) {
+    if (now >= player._tpmineEatingStartedAt + 1900) {
+    try {
+        const pos = player._proxyServerPos || player._proxyClientPos || { x: 0, y: 64, z: 0 }
+        player.upstream.queue('inventory_transaction', { transaction: {
+          legacy: { legacy_request_id: 0 }, transaction_type: 'item_release', actions: [],
+          transaction_data: { action_type: 'consume', hotbar_slot: player._tpmineEatingSlot,
+            held_item: player._tpmineEatingItem, head_pos: { x: pos.x, y: pos.y + EYE_HEIGHT, z: pos.z }, hand: 'main_hand' }
+        } })
+      } catch (_) {}
+      player._tpmineEatingUntil = 0
+      player._tpmineEatCooldown = now + 1200
+    }
+    return true
+  }
+  if (now < (player._tpmineEatCooldown || 0)) return false
+  const hunger = Number(player._proxyHunger ?? 20)
+  const health = Number(player._proxyHealth ?? 20)
+  const needHeal = health > 0 && health <= Number(player._tpmineMinHealth || 8) + 2
+  if (!needHeal && hunger > Number(player._amEatAtHunger || 16)) return false
+  if (hunger >= 20 && !needHeal) return false
+  let best = null
+  for (const [slot, item] of player._proxyInventory) {
+    if (slot > 8 || !item?.network_id) continue
+    const name = resolveProxyItemName(player, item).replace(/^minecraft:/, '')
+    const golden = name.includes('golden_apple') || name === 'appleenchanted'
+    if (!needHeal && golden) continue
+    const score = FOOD_SCORES.get(name) || (name.includes('cooked_') ? 50 : 0)
+    if (!score || (needHeal && !name.includes('golden_apple') && name !== 'appleenchanted')) continue
+    if (!best || score > best.score) best = { slot, item, score }
+  }
+  if (!best) return false
+  const pos = player._proxyServerPos || player._proxyClientPos || { x: 0, y: 64, z: 0 }
+  const eye = { x: pos.x, y: pos.y + EYE_HEIGHT, z: pos.z }
+  const wire = best.item
+  try {
+    player.upstream.queue('mob_equipment', { runtime_entity_id: BigInt(player._runtimeId), item: wire, slot: best.slot, selected_slot: best.slot, window_id: 'inventory' })
+    player._proxySelectedSlot = best.slot
+    player._tpmineEatingSlot = best.slot
+    player._tpmineEatingItem = wire
+    player._tpmineEatingStartedAt = now
+    player._tpmineEatingUntil = now + 2200
+    clearTimeout(player._tpmineEatStartTimer)
+    player._tpmineEatStartTimer = setTimeout(() => {
+      if (!player.upstream || player._tpmineEatingSlot !== best.slot) return
+      try {
+        emitUpstreamAuthStep(player, { feetPos: player._proxyServerPos || pos, rot: player._proxyRot, inputData: { start_using_item: true }, syncClient: false })
+        player.upstream.queue('inventory_transaction', { transaction: {
+          legacy: { legacy_request_id: 0 }, transaction_type: 'item_use', actions: [],
+          transaction_data: { action_type: 'click_air', trigger_type: 'player_input', block_position: { x: 0, y: 0, z: 0 }, face: 255,
+            hotbar_slot: best.slot, hand: 'main_hand', held_item: wire, player_pos: { x: eye.x, y: eye.y, z: eye.z },
+            click_pos: { x: 0, y: 0, z: 0 }, block_runtime_id: 0, client_prediction: 'success', client_cooldown_state: 'off' }
+        } })
+      } catch (_) { player._tpmineEatingUntil = 0 }
+    }, 60)
+    return true
+  } catch (_) {
+    player._tpmineEatingUntil = 0
+    return false
+  }
+}
 
 function isBreakableBlock (info) {
   if (!info || !info.solid) return false
@@ -66,6 +158,8 @@ function computeBreakDurationMs (player, info) {
   else if (n.includes('ancient_debris')) base = 2200
   else if (n.includes('diamond') || n.includes('emerald') || n.includes('gold') || n.includes('iron')) base = 1050
   else if (n.includes('dirt') || n.includes('sand') || n.includes('gravel') || n.includes('netherrack')) base = 420
+  const haste = Math.max(0, Math.min(2, Number(player._proxyHasteAmplifier) + 1))
+  if (haste) toolMult *= Math.max(0.45, 1 - (0.16 * haste))
   return Math.max(240, Math.min(3500, Math.round(base * toolMult)))
 }
 
@@ -118,7 +212,7 @@ function pickFaceToward (eyePos, bx, by, bz) {
 function findSuffocatingBlock (world, pos, skipKeys) {
   if (!world?.isReady || !pos) return null
   const offsets = [[0, 0], [-0.22, -0.22], [0.22, -0.22], [-0.22, 0.22], [0.22, 0.22]]
-  const yLevels = [pos.y + 1.62, pos.y + 1.74, pos.y + 1.25, pos.y + 0.85, pos.y + 0.25]
+  const yLevels = [pos.y + 1.62, pos.y + 1.74, pos.y + 1.25, pos.y + 0.85]
   for (const py of yLevels) {
     for (const [ox, oz] of offsets) {
       const b = world.getBlockInfo(pos.x + ox, py, pos.z + oz)
@@ -204,7 +298,7 @@ function sendBreakPackets (player, actionName, coords, face, feetPos, rot) {
   })
 }
 
-function tickProxyBlockBreak (player, blockInfo) {
+function tickProxyBlockBreak (player, blockInfo, { jobField = '_tpmineBreakJob', skipField = '_tpmineSkipUntil' } = {}) {
   const world = player._proxyWorld
   const pos = player._proxyServerPos || player._proxyClientPos
   if (!world || !pos || !blockInfo) return 'abort'
@@ -214,7 +308,7 @@ function tickProxyBlockBreak (player, blockInfo) {
   const key = `${blockInfo.x},${blockInfo.y},${blockInfo.z}`
   const live = world.getBlockInfo(blockInfo.x, blockInfo.y, blockInfo.z)
   if (!live || !live.solid) {
-    player._tpmineBreakJob = null
+    player[jobField] = null
     return 'done'
   }
 
@@ -223,7 +317,7 @@ function tickProxyBlockBreak (player, blockInfo) {
   const face = pickFaceToward(eyePos, blockInfo.x, blockInfo.y, blockInfo.z)
   const coords = { x: blockInfo.x, y: blockInfo.y, z: blockInfo.z }
 
-  let job = player._tpmineBreakJob
+  let job = player[jobField]
   if (!job || job.key !== key) {
     const durationMs = computeBreakDurationMs(player, live)
     job = {
@@ -237,7 +331,7 @@ function tickProxyBlockBreak (player, blockInfo) {
       sentBreak: false,
       verifyUntil: 0
     }
-    player._tpmineBreakJob = job
+    player[jobField] = job
     sendBreakPackets(player, 'start_break', coords, face, pos, { ...rot, head_yaw: rot.yaw })
     try {
       const sw = { action_id: 'swing_arm', runtime_entity_id: BigInt(player._runtimeId), data: 0, has_swing_source: false, hand: 0 }
@@ -250,8 +344,8 @@ function tickProxyBlockBreak (player, blockInfo) {
   if (job.sentBreak) {
     if (now >= job.verifyUntil) {
       // Optimistically clear local cache & skip for 20s if server rejected or broke silently
-      player._tpmineSkipUntil.set(key, now + 18000)
-      player._tpmineBreakJob = null
+      player[skipField]?.set(key, now + 18000)
+      player[jobField] = null
       return 'done'
     }
     return 'breaking'
@@ -306,6 +400,43 @@ function tickProxyBlockBreak (player, blockInfo) {
   return 'breaking'
 }
 
+function cancelProxyBlockBreak (player, jobField = '_tpmineBreakJob') {
+  const job = player?.[jobField]
+  if (!job || !player?.upstream || player._runtimeId == null) {
+    if (player) player[jobField] = null
+    return false
+  }
+  const pos = player._proxyServerPos || player._proxyClientPos
+  if (pos) sendBreakPackets(player, 'abort_break', job.coords, job.face, pos, player._proxyRot || {})
+  player[jobField] = null
+  return true
+}
+
+function setTPMineEnabled (player, enabled) {
+  if (enabled) {
+    cancelProxyBlockBreak(player)
+    player._amEnabled = false
+    player._tpmineEnabled = true
+    player._tpmineTpEnabled = true
+    player._tpmineTarget = null
+    player._tpminePickupSpot = null
+    player._tpmineState = 'scanning'
+    player._tpmineLastAction = 'TP-Mine: buscando vetas con teletransporte autorizado'
+    return
+  }
+  player._tpmineEnabled = false
+  player._amEnabled = false
+  player._tpmineActiveHijack = false
+  player._tpmineTarget = null
+  player._tpminePickupSpot = null
+  player._tpmineState = 'idle'
+  player._tpmineLastAction = 'Inactivo'
+  clearTimeout(player._tpmineEatStartTimer)
+  player._tpmineEatStartTimer = null
+  player._tpmineEatingUntil = 0
+  cancelProxyBlockBreak(player)
+}
+
 function stepMoveToward (player, targetFeet, maxStep) {
   const cur = player._proxyServerPos || player._proxyClientPos
   if (!cur || !targetFeet) return false
@@ -322,6 +453,16 @@ function stepMoveToward (player, targetFeet, maxStep) {
     y: cur.y + dy * ratio,
     z: cur.z + dz * ratio
   }
+  const world = player._proxyWorld
+  if (world?.isReady) {
+    const bodySamples = [0.2, 0.9, 1.65]
+    for (const h of bodySamples) {
+      const block = world.getBlockInfo(next.x, next.y + h, next.z)
+      if (block?.solid) return false
+    }
+    const floor = world.getBlockInfo(next.x, next.y - 0.08, next.z)
+    if (!floor?.solid || world.isHazardAround(next.x, next.y - 0.08, next.z)) return false
+  }
   const rot = calcLookAt({ x: next.x, y: next.y + EYE_HEIGHT, z: next.z }, { x: targetFeet.x, y: targetFeet.y + 0.5, z: targetFeet.z })
   emitUpstreamAuthStep(player, {
     feetPos: next,
@@ -329,7 +470,7 @@ function stepMoveToward (player, targetFeet, maxStep) {
     delta: { x: next.x - cur.x, y: next.y - cur.y, z: next.z - cur.z },
     inputData: { sprinting: true },
     syncClient: true,
-    moveMode: dist > 1.5 ? 'teleport' : 'normal',
+    moveMode: player._tpmineTpEnabled !== false && dist > 1.5 ? 'teleport' : 'normal',
     onGround: true
   })
   player._proxyClientPos = { ...next }
@@ -352,6 +493,26 @@ function tpMineTick (player) {
   }
   if (!world || !pos) return
 
+  const immediateSuffocation = findSuffocatingBlock(world, pos, player._tpmineSkipUntil)
+  if (!immediateSuffocation && autoEatTick(player)) {
+    player._tpmineState = 'eating'
+    player._tpmineLastAction = `Comiendo · salud ${Math.round(player._proxyHealth ?? 20)}/20 · hambre ${Math.round(player._proxyHunger ?? 20)}/20`
+    return
+  }
+  const minHealth = Math.max(1, Math.min(20, Number(player._tpmineMinHealth) || 8))
+  if (Number(player._proxyHealth ?? 20) > 0 && Number(player._proxyHealth ?? 20) < minHealth) {
+    player._tpmineState = 'low-health'
+    player._tpmineLastAction = `En pausa por salud baja (${Math.round(player._proxyHealth)}/${minHealth})`
+    cancelProxyBlockBreak(player)
+    return
+  }
+  if (Number(player._proxyHunger ?? 20) <= 6) {
+    player._tpmineState = 'low-hunger'
+    player._tpmineLastAction = 'En pausa por hambre crítica'
+    cancelProxyBlockBreak(player)
+    return
+  }
+
   const now = Date.now()
   if (now - (player._tpmineLastSubchunkAt || 0) > 1600) {
     player._tpmineLastSubchunkAt = now
@@ -364,10 +525,10 @@ function tpMineTick (player) {
   }
 
   player._tpmineActiveHijack = true
-  const hopLimit = Math.max(2.0, Math.min(6.0, Number(player._tpmineTpHop) || (player._disablerEnabled ? 5.0 : 3.8)))
+  const hopLimit = Math.max(1, Math.min(6, Number(player._tpmineTpHop) || 4))
 
   // 0. Anti-Asfixia incondicional
-  const sufBlock = findSuffocatingBlock(world, pos, player._tpmineSkipUntil)
+  const sufBlock = immediateSuffocation || findSuffocatingBlock(world, pos, player._tpmineSkipUntil)
   if (sufBlock) {
     player._tpmineState = 'suffocating'
     player._tpmineLastAction = `Anti-Asfixia: ${sufBlock.name}`
@@ -384,7 +545,7 @@ function tpMineTick (player) {
   // 1. Pickup spot sync after breaking an ore
   if (player._tpminePickupSpot) {
     if (now > (player._tpminePickupUntil || 0)) {
-      player._tpminePickupSpot = null
+    player._tpminePickupSpot = null
     } else {
       player._tpmineState = 'pickup'
       player._tpmineLastAction = 'Recogiendo mineral...'
@@ -401,9 +562,16 @@ function tpMineTick (player) {
   }
 
   // 2. Ore pattern resolution & target selection
-  const oresList = Array.isArray(player._tpmineOres) && player._tpmineOres.length ? player._tpmineOres : ['all']
+  const oresList = Array.isArray(player._tpmineOres) ? player._tpmineOres : ['all']
+  if (!oresList.length) {
+    player._tpmineState = 'waiting-filter'
+    player._tpmineLastAction = 'Selecciona al menos un mineral en ClickGUI'
+    player._tpmineTarget = null
+    player._tpmineActiveHijack = false
+    return
+  }
   const patterns = world.expandOrePatterns(oresList)
-  const radius = Math.max(16, Math.min(96, Number(player._tpmineRadius) || 48))
+  const radius = Math.max(8, Math.min(128, Number(player._tpmineRadius) || 48))
 
   if (player._tpmineTarget) {
     const t = player._tpmineTarget
@@ -416,8 +584,14 @@ function tpMineTick (player) {
   }
 
   if (!player._tpmineTarget) {
-    const ores = world.findNearestOres(pos, oresList, radius, player._tpmineSkipUntil, 1)
-    const found = Array.isArray(ores) && ores.length ? ores[0] : null
+    if (now < (player._tpmineNextScanAt || 0)) {
+      player._tpmineState = 'scanning'
+      return
+    }
+    player._tpmineNextScanAt = now + 400
+    const ores = world.findNearestOres(pos, oresList, radius, player._tpmineSkipUntil, 32)
+    const minVein = Math.max(1, Math.min(64, Number(player._tpmineMinVein) || 1))
+    const found = Array.isArray(ores) ? ores.find(ore => connectedVeinSize(world, ore, patterns, minVein) >= minVein) : null
     if (!found) {
       player._tpmineState = 'scanning'
       player._tpmineLastAction = `Escaneando menas (${world.chunkCount || 0} chunks)...`
@@ -428,23 +602,25 @@ function tpMineTick (player) {
   }
 
   const target = player._tpmineTarget
-  const standPos = world.findSafeStandPosNearBlock(target.x, target.y, target.z, pos) || {
-    x: target.x + 0.5,
-    y: target.y,
-    z: target.z + 0.5
+  const standPos = world.findSafeStandPosNearBlock(target.x, target.y, target.z, pos)
+  if (!standPos) {
+    player._tpmineState = 'no-safe-path'
+    player._tpmineLastAction = 'Esperando una posición segura junto a la veta'
+    return
   }
 
   const eyePos = { x: pos.x, y: pos.y + EYE_HEIGHT, z: pos.z }
   const oreCenter = { x: target.x + 0.5, y: target.y + 0.5, z: target.z + 0.5 }
   const distToOre = Math.hypot(oreCenter.x - eyePos.x, oreCenter.y - eyePos.y, oreCenter.z - eyePos.z)
 
-  if (distToOre > 4.2) {
+  const miningDistance = Math.max(2.5, Math.min(5, Number(player._tpmineMiningDistance) || 4.2))
+  if (distToOre > miningDistance) {
     player._tpmineState = 'moving'
-    player._tpmineLastAction = `TP-Hop → ${target.name} (${distToOre.toFixed(1)}b)`
+    player._tpmineLastAction = `${player._amEnabled ? 'Caminando' : player._tpmineTpEnabled !== false ? 'TP-Hop' : 'Caminando'} → ${target.name} (${distToOre.toFixed(1)}b)`
     if (player._tpmineTpEnabled !== false) {
       stepMoveToward(player, standPos, hopLimit)
     } else {
-      stepMoveToward(player, standPos, 0.38)
+      stepMoveToward(player, standPos, Math.max(0.12, Math.min(0.6, Number(player._tpmineWalkSpeed) || 0.38)))
     }
     return
   }
@@ -466,7 +642,7 @@ function tpMineTick (player) {
     player._tpmineMinedCount = (player._tpmineMinedCount || 0) + 1
     player._tpmineSkipUntil.set(target.key, now + 8000)
     if (player._oreTracker?.map) player._oreTracker.map.delete(target.key)
-    player._tpminePickupSpot = standPos
+    player._tpminePickupSpot = player._tpmineAutoCollect !== false ? standPos : null
     player._tpminePickupUntil = now + 1100
     player._tpminePickupArrivedAt = 0
 
@@ -480,6 +656,13 @@ module.exports = {
   description: 'Autonomous TP-Mine with chunk ore scanner, anti-suffocation, vein chaining & pickup sync.',
   category: 'World',
   typeOptions: ORE_TYPE_OPTIONS,
+  computeBreakDurationMs,
+  findDirectObstruction,
+  tickProxyBlockBreak,
+  cancelProxyBlockBreak,
+  setTPMineEnabled,
+  connectedVeinSize,
+  autoEatTick,
   onPlayer (player, relay, config) {
     bindAuthPipeline(player)
     bindWorldBridge(player, config?.get?.('proxy.version'))
@@ -491,6 +674,14 @@ module.exports = {
     if (player._tpmineTpHop === undefined) player._tpmineTpHop = 4.0
     if (player._tpmineRadius === undefined) player._tpmineRadius = 48
     if (!Array.isArray(player._tpmineOres)) player._tpmineOres = ['all']
+    if (player._tpmineMinVein === undefined) player._tpmineMinVein = 1
+    if (player._tpmineMiningDistance === undefined) player._tpmineMiningDistance = 4.2
+    if (player._tpmineWalkSpeed === undefined) player._tpmineWalkSpeed = 0.38
+    if (player._tpmineAutoCollect === undefined) player._tpmineAutoCollect = true
+    if (player._tpmineMinHealth === undefined) player._tpmineMinHealth = 8
+    if (player._amAutoEat === undefined) player._amAutoEat = true
+    if (player._amEatAtHunger === undefined) player._amEatAtHunger = 16
+    if (player._proxyHasteAmplifier === undefined) player._proxyHasteAmplifier = -1
     player._tpmineState = 'idle'
     player._tpmineMinedCount = player._tpmineMinedCount || 0
     player._tpmineTarget = null
@@ -498,6 +689,20 @@ module.exports = {
     player._tpmineSkipUntil = new Map()
     player._tpmineLastAction = 'Inactivo'
     player._tpmineActiveHijack = false
+
+    player.on('clientbound', data => {
+      const p = data?.params
+      if (data?.name !== 'mob_effect' || String(p?.runtime_entity_id) !== String(player._runtimeId) || Number(p?.effect_id) !== 3) return
+      player._proxyHasteAmplifier = p.event_id === 'remove' ? -1 : Math.max(0, Number(p.amplifier) || 0)
+    })
+    player._proxyHasteAmplifier = -1
+
+    player.on('clientbound', data => {
+      if (data?.name !== 'mob_effect' || String(data.params?.runtime_entity_id) !== String(player._runtimeId)) return
+      const params = data.params
+      if (Number(params.effect_id) !== 3) return
+      player._proxyHasteAmplifier = params.event_id === 'remove' ? -1 : Math.max(0, Number(params.amplifier) || 0)
+    })
 
     // Prevent stale client position from fighting proxy TP-Mine hops
     player.on('serverbound', (data, des) => {
@@ -517,15 +722,20 @@ module.exports = {
     })
 
     const mineTimer = setInterval(() => tpMineTick(player), 50)
-    player.once('close', () => clearInterval(mineTimer))
+    player.once('close', () => {
+      clearInterval(mineTimer)
+      clearTimeout(player._tpmineEatStartTimer)
+      player._tpmineEatStartTimer = null
+      player._tpmineEatingUntil = 0
+      cancelProxyBlockBreak(player)
+    })
   },
   onEnable () {
     const handleCmd = (player, args) => {
       const cmd = (args[0] || '').toLowerCase()
       const val = args[1]
       if (cmd === 'on' || cmd === 'off') {
-        player._tpmineEnabled = cmd === 'on'
-        player._amEnabled = player._tpmineEnabled
+        setTPMineEnabled(player, cmd === 'on')
         return sendMessage(player, theme.toggle('TP-Mine', player._tpmineEnabled))
       }
       if (cmd === 'tp') {
@@ -533,8 +743,13 @@ module.exports = {
         return sendMessage(player, theme.line('TP-Mine', `TP Hop: ${player._tpmineTpEnabled ? 'ON' : 'OFF'}`))
       }
       if (cmd === 'radius') {
-        player._tpmineRadius = Math.max(16, Math.min(96, parseInt(val, 10) || 48))
+        player._tpmineRadius = Math.max(8, Math.min(128, parseInt(val, 10) || 48))
         return sendMessage(player, theme.line('TP-Mine', `Radius §f${player._tpmineRadius}b`))
+      }
+      if (cmd === 'minvein') {
+        player._tpmineMinVein = Math.max(1, Math.min(64, parseInt(val, 10) || 1))
+        player._tpmineTarget = null
+        return sendMessage(player, theme.line('TP-Mine', `Veta mínima §f${player._tpmineMinVein}`))
       }
       if (cmd === 'hop') {
         player._tpmineTpHop = Math.max(2, Math.min(6, parseFloat(val) || 4.0))
@@ -545,12 +760,25 @@ module.exports = {
         player._tpmineTarget = null
         return sendMessage(player, theme.line('TP-Mine', `Ores: §f${player._tpmineOres.join(', ')}`))
       }
-      player._tpmineEnabled = !player._tpmineEnabled
-      player._amEnabled = player._tpmineEnabled
+      if (cmd === 'distance') {
+        player._tpmineMiningDistance = Math.max(2.5, Math.min(5, Number(val) || 4.2))
+        return sendMessage(player, theme.line('TP-Mine', `Distancia §f${player._tpmineMiningDistance}`))
+      }
+      if (cmd === 'minhealth') {
+        player._tpmineMinHealth = Math.max(1, Math.min(20, Number(val) || 8))
+        return sendMessage(player, theme.line('TP-Mine', `Salud mínima §f${player._tpmineMinHealth}`))
+      }
+      if (cmd === 'autocollect' || cmd === 'autoeat') {
+        const next = String(val || '').toLowerCase() === 'on'
+        if (cmd === 'autocollect') player._tpmineAutoCollect = next
+        else player._amAutoEat = next
+        return sendMessage(player, theme.line('TP-Mine', `${cmd}: ${next ? 'ON' : 'OFF'}`))
+      }
+      setTPMineEnabled(player, !player._tpmineEnabled)
       sendMessage(player, theme.toggle('TP-Mine', player._tpmineEnabled))
     }
     registerCommand('tpmine', 'Toggle or configure autonomous TP-Mine', handleCmd, {
-      action: { type: 'enum', enumName: 'TPMineAction', values: ['on', 'off', 'tp', 'radius', 'hop', 'ores'], optional: true },
+      action: { type: 'enum', enumName: 'TPMineAction', values: ['on', 'off', 'tp', 'radius', 'hop', 'minvein', 'distance', 'minhealth', 'autocollect', 'autoeat', 'ores'], optional: true },
       value: { type: 'string', optional: true }
     })
   }

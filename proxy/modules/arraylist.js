@@ -20,8 +20,6 @@ const MODULE_FLAGS = [
   ['_amEnabled',        'AutoMine'],
   ['_tpmineEnabled',    'TP-Mine'],
   ['_kaBeastMode',      'ModoBestia'],
-  ['_disablerEnabled',  'Disabler'],
-  ['_lifeboatModeEnabled', 'LifeboatMode'],
   ['_tracersEnabled',   'Tracers'],
   ['_joinMessageEnabled', 'JoinMessage'],
   ['_infinitereachEnabled', 'infinitereach'],
@@ -60,6 +58,7 @@ function activeModuleNames (player) {
 
   for (const [flag, label] of MODULE_FLAGS) {
     const val = player[flag]
+    if (flag === '_tpmineEnabled' && player._amEnabled) continue
     if (val === true ||
         (flag === '_blockTpTarget' && typeof val === 'string' && val.length > 0) ||
         (flag === '_surfaceTpPhase' && val === 'flying')) {
@@ -104,8 +103,13 @@ function refreshArraylist (player, force = false) {
 
 function scheduleSpawnRefresh (player) {
   player._alLastText = ''
+  if (!(player._alTimeouts instanceof Set)) player._alTimeouts = new Set()
   for (const delay of [300, 900, 2000, 4000]) {
-    setTimeout(() => refreshArraylist(player, true), delay)
+    const timer = setTimeout(() => {
+      player._alTimeouts.delete(timer)
+      refreshArraylist(player, true)
+    }, delay)
+    player._alTimeouts.add(timer)
   }
 }
 
@@ -148,7 +152,12 @@ module.exports = {
         scheduleSpawnRefresh(player)
       }
       if (data.name === 'start_game') {
-        setTimeout(() => refreshArraylist(player, true), 1600)
+        const timer = setTimeout(() => {
+          player._alTimeouts?.delete(timer)
+          refreshArraylist(player, true)
+        }, 1600)
+        player._alTimeouts ||= new Set()
+        player._alTimeouts.add(timer)
       }
     })
 
@@ -168,6 +177,10 @@ module.exports = {
     }, 1500)
 
     scheduleSpawnRefresh(player)
-    player.once('close', () => clearInterval(heartbeat))
+    player.once('close', () => {
+      clearInterval(heartbeat)
+      for (const timer of player._alTimeouts || []) clearTimeout(timer)
+      player._alTimeouts?.clear()
+    })
   }
 }

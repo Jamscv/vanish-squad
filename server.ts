@@ -1107,6 +1107,49 @@ app.get('/api/proxy/status', (_req, res) => {
   res.json(vanishProxy.getStatus())
 })
 
+const PROXY_KEYBINDS_FILE = path.join(DATA_DIR, 'proxy-keybinds.json')
+const PROXY_KEYBIND_IDS = new Set([
+  'automine', 'tpmine', 'arraylist', 'fullbright', 'oreesp', 'storageesp', 'tracers', 'radar',
+  'killaura', 'beastmode', 'crit', 'tpaura', 'infreach', 'aimbot', 'fly', 'creativefly',
+  'noclip', 'antiborder', 'nofall', 'clickguisneak', 'joinmsg', 'clickgui'
+])
+const PROXY_KEY_PATTERN = /^(?:(?:CTRL|ALT|SHIFT)\+){0,3}(?:Key[A-Z]|Digit[0-9]|F(?:[1-9]|1[0-2])|Insert|Home|End|PageUp|PageDown|Space|Tab|Backspace|Numpad(?:[0-9]|Add|Subtract|Multiply|Divide|Decimal))$/
+
+function readProxyKeybinds () {
+  try {
+    const value = JSON.parse(fs.readFileSync(PROXY_KEYBINDS_FILE, 'utf8'))
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    return { clickgui: 'Insert', ...Object.fromEntries(Object.entries(value).filter(([id, key]) => PROXY_KEYBIND_IDS.has(id) && typeof key === 'string' && PROXY_KEY_PATTERN.test(key))) }
+  } catch { return { clickgui: 'Insert' } }
+}
+
+app.get('/api/proxy/keybinds', (_req, res) => {
+  res.json({ ok: true, keybinds: readProxyKeybinds() })
+})
+
+app.post('/api/proxy/keybinds', (req, res) => {
+  try {
+    const input = req.body?.keybinds
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length > 40) {
+      return res.status(400).json({ ok: false, error: 'Invalid keybind map' })
+    }
+    const entries = Object.entries(input)
+    if (entries.some(([id, key]) => !PROXY_KEYBIND_IDS.has(id) || typeof key !== 'string' || !PROXY_KEY_PATTERN.test(key) || (key === 'Insert' && id !== 'clickgui'))) {
+      return res.status(400).json({ ok: false, error: 'Unsupported module or key combination' })
+    }
+    if (new Set(entries.map(([, key]) => key)).size !== entries.length) {
+      return res.status(400).json({ ok: false, error: 'A key combination can only be assigned once' })
+    }
+    fs.mkdirSync(DATA_DIR, { recursive: true })
+    const temp = `${PROXY_KEYBINDS_FILE}.tmp`
+    fs.writeFileSync(temp, JSON.stringify({ clickgui: 'Insert', ...Object.fromEntries(entries) }, null, 2), { mode: 0o600 })
+    fs.renameSync(temp, PROXY_KEYBINDS_FILE)
+    res.json({ ok: true, keybinds: readProxyKeybinds() })
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e instanceof Error ? e.message : String(e) })
+  }
+})
+
 app.post('/api/proxy/config', (req, res) => {
   try {
     const cfg = vanishProxy.updateConfig(req.body || {})
@@ -1175,6 +1218,7 @@ app.post('/api/proxy/xbox-logout', (_req, res) => {
 
 async function startServer () {
   const port = parseInt(process.env.PORT || '3000', 10)
+  const host = process.env.HOST || '127.0.0.1'
   const isProd = process.env.NODE_ENV === 'production'
 
   if (!isProd) {
@@ -1192,8 +1236,8 @@ async function startServer () {
     })
   }
 
-  app.listen(port, '0.0.0.0', () => {
-    console.log('Vanish Squad server running on http://0.0.0.0:' + port)
+  app.listen(port, host, () => {
+    console.log('Vanish Squad server running on http://' + host + ':' + port)
   })
 }
 

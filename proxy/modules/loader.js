@@ -30,7 +30,8 @@ const DISABLED = new Set([
   'lbreach.js',
   'pickaxespoof.js',
   'hurtmessages.js',
-  'autochest.js'
+  'autochest.js',
+  'disabler.js'
 ])
 
 let bootstrapped = false

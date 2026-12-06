@@ -24,10 +24,15 @@ function createVanishProxyManager () {
   ensureDirs()
   const config = new Config(PROXY_CONFIG_FILE)
   // Force sensible Bedrock defaults for embedded UI
-  if (!config.data.proxy.version) config.data.proxy.version = '1.26.30'
+  if (!config.data.proxy.version) config.data.proxy.version = '1.26.60'
   if (!config.data.proxy.motd) config.data.proxy.motd = '§1§lVanish Proxy'
   if (!config.data.proxy.levelName) config.data.proxy.levelName = '§4§lVanish §8| §fProxy'
   config.data.features = { ...(config.data.features || {}), enableModules: true, enablePackInjection: false }
+  // Vanish Proxy never silently downgrades a Microsoft/Xbox session to offline mode.
+  config.data.destination.offline = false
+  if (config.data.destination.host === config.data.proxy.host && Number(config.data.destination.port) === Number(config.data.proxy.port)) {
+    config.data.destination.port = 19133
+  }
   config.save()
 
   const logger = createLogger('Vanish Proxy')
@@ -123,15 +128,33 @@ function createVanishProxyManager () {
         kaCrit: p._kaAutoCrit !== false,
         tpaura: !!p._tpauraEnabled,
         activeTarget: p._kaActiveTarget || null,
-        tpMine: !!p._tpmineEnabled,
+        tpMine: !!p._tpmineEnabled && !p._amEnabled,
         tpMineTp: p._tpmineTpEnabled !== false,
         tpMineHop: Number(p._tpmineTpHop) || 4.0,
         tpMineRadius: Number(p._tpmineRadius) || 48,
         tpMineOres: Array.isArray(p._tpmineOres) ? p._tpmineOres : ['all'],
+        tpMineMinVein: Number(p._tpmineMinVein) || 1,
+        tpMineDistance: Number(p._tpmineMiningDistance) || 4.2,
+        tpMineMinHealth: Number(p._tpmineMinHealth) || 8,
+        tpMineAutoCollect: p._tpmineAutoCollect !== false,
         tpMineState: p._tpmineState || 'idle',
         tpMineMinedCount: p._tpmineMinedCount || 0,
         tpMineLastAction: p._tpmineLastAction || 'Inactivo',
         tpMineTarget: p._tpmineTarget || null,
+        autoMine: !!p._amEnabled,
+        autoMineTypes: p._amTypes || { diamond: true, iron: true },
+        autoMineMinVein: Math.max(1, Number(p._amMinVein) || 1),
+        autoMineRadius: Number(p._amRadius) || 48,
+        autoMineWalkSpeed: Number(p._amWalkSpeed) || 0.38,
+        autoMineTpSpeed: Number(p._amTpSpeed) || 4,
+        autoMineDistance: Number(p._amMiningDistance) || 4.2,
+        autoMineAutoEat: p._amAutoEat !== false,
+        autoMineAutoCollect: p._amAutoCollect !== false,
+        autoMineMinHealth: Number(p._amMinHealth) || 8,
+        autoMineState: p._amEnabled ? (p._tpmineState || 'scanning') : (p._amState || 'idle'),
+        autoMineMinedCount: p._amEnabled ? (p._tpmineMinedCount || 0) : (p._amMinedCount || 0),
+        autoMineLastAction: p._amEnabled ? (p._tpmineLastAction || 'Buscando vetas') : (p._amLastAction || 'Inactivo'),
+        autoMineTarget: p._amEnabled ? (p._tpmineTarget || null) : (p._amTarget || null),
         nearestOre: trackedOres[0] || null,
         fly: !!p._flyEnabled,
         flyHSpeed: Number(p._flyHSpeed) || 2.0,
@@ -160,26 +183,27 @@ function createVanishProxyManager () {
 
   function getConfigSummary () {
     return {
-      proxyHost: config.get('proxy.host', '0.0.0.0'),
+      proxyHost: config.get('proxy.host', '127.0.0.1'),
       proxyPort: Number(config.get('proxy.port', 19132)),
       nethernetUdpPort: Number(config.get('proxy.nethernetUdpPort', 19134)),
       version: config.get('proxy.version', '1.26.60'),
       motd: config.get('proxy.motd', '§1§lVanish Proxy'),
-      destHost: config.get('destination.host', 'play.lbsg.net'),
-      destPort: Number(config.get('destination.port', 19132)),
+      destHost: config.get('destination.host', '127.0.0.1'),
+      destPort: Number(config.get('destination.port', 19133)),
       offline: !!config.get('destination.offline', false)
     }
   }
 
   function updateConfig (patch = {}) {
-    if (patch.proxyHost != null) config.data.proxy.host = String(patch.proxyHost).trim() || '0.0.0.0'
+    if (patch.proxyHost != null) config.data.proxy.host = String(patch.proxyHost).trim() || '127.0.0.1'
     if (patch.proxyPort != null) config.data.proxy.port = Math.max(1024, Math.min(65535, Number(patch.proxyPort) || 19132))
     if (patch.nethernetUdpPort != null) config.data.proxy.nethernetUdpPort = Math.max(1024, Math.min(65535, Number(patch.nethernetUdpPort) || 19134))
     if (patch.version != null) config.data.proxy.version = String(patch.version).trim() || '1.26.60'
     if (patch.motd != null) config.data.proxy.motd = String(patch.motd)
-    if (patch.destHost != null) config.data.destination.host = String(patch.destHost).trim() || 'play.lbsg.net'
-    if (patch.destPort != null) config.data.destination.port = Math.max(1, Math.min(65535, Number(patch.destPort) || 19132))
-    if (patch.offline != null) config.data.destination.offline = !!patch.offline
+    if (patch.destHost != null) config.data.destination.host = String(patch.destHost).trim() || '127.0.0.1'
+    if (patch.destPort != null) config.data.destination.port = Math.max(1, Math.min(65535, Number(patch.destPort) || 19133))
+    if (patch.offline === true) throw new Error('Offline mode is disabled; authenticated Xbox connections are required.')
+    config.data.destination.offline = false
     config.save()
     return getConfigSummary()
   }
@@ -189,6 +213,10 @@ function createVanishProxyManager () {
     if (relay && (status === 'running' || status === 'starting')) {
       return getStatus()
     }
+    const cfg = getConfigSummary()
+    if (cfg.proxyHost === cfg.destHost && cfg.proxyPort === cfg.destPort) {
+      throw new Error('The destination cannot be the proxy listener. Configure the host and port of your authorized private Bedrock world first.')
+    }
     ensureDirs()
     status = 'starting'
     lastError = null
@@ -196,13 +224,15 @@ function createVanishProxyManager () {
     nethernetActive = false
     nethernetError = null
 
-    const cfg = getConfigSummary()
     addLog('info', `Iniciando Vanish Proxy en ${cfg.proxyHost}:${cfg.proxyPort} (v${cfg.version}) → ${cfg.destHost}:${cfg.destPort} (${cfg.offline ? 'Offline' : 'Xbox Auth + NetherNet'})`)
 
     try {
       require('./core/managed-bedrock').verifyLibrary()
+      // minecraft-data 3.117.0 contains the 1.26.60 packet schema. Mojang's
+      // 1.26.65 release keeps protocol 2225 and has no packet changes.
+      const relayVersion = cfg.version === '1.26.65' ? '1.26.60' : cfg.version
       relay = new Relay({
-        version: cfg.version,
+        version: relayVersion,
         host: cfg.proxyHost,
         port: cfg.proxyPort,
         destination: {
@@ -352,8 +382,7 @@ function createVanishProxyManager () {
     }
 
     if (body.tpMine != null) {
-      p._tpmineEnabled = !!body.tpMine
-      p._amEnabled = !!body.tpMine
+      require('./modules/tpmine').setTPMineEnabled(p, !!body.tpMine)
       if (!p._tpmineEnabled) {
         p._tpmineActiveHijack = false
         p._tpmineTarget = null
@@ -361,13 +390,44 @@ function createVanishProxyManager () {
         p._tpmineState = 'idle'
       }
     }
+    const automine = require('./modules/automine')
+    if (body.autoMine != null) {
+      if (body.autoMine && p._tpmineEnabled) {
+        p._tpmineEnabled = false
+        p._tpmineActiveHijack = false
+        p._tpmineTarget = null
+        require('./modules/tpmine').cancelProxyBlockBreak(p)
+      }
+      if (body.autoMine) automine.setAutoMineEnabled(p, true)
+      else automine.setAutoMineEnabled(p, false)
+    }
+    if (body.autoMineTypes && typeof body.autoMineTypes === 'object' && !Array.isArray(body.autoMineTypes)) {
+      const options = new Set(automine.typeOptions.map(option => option.id))
+      p._amTypes = Object.fromEntries(Object.entries(body.autoMineTypes).filter(([id, value]) => options.has(id) && typeof value === 'boolean'))
+      p._amTarget = null
+      automine.syncMiningSettings(p)
+      require('./modules/tpmine').cancelProxyBlockBreak(p)
+    }
+    if (body.autoMineMinVein != null) p._amMinVein = Math.max(1, Math.min(64, Math.floor(Number(body.autoMineMinVein) || 1)))
+    if (body.autoMineRadius != null) p._amRadius = Math.max(8, Math.min(128, Number(body.autoMineRadius) || 48))
+    if (body.autoMineWalkSpeed != null) p._amWalkSpeed = Math.max(0.12, Math.min(0.6, Number(body.autoMineWalkSpeed) || 0.38))
+    if (body.autoMineTpSpeed != null) p._amTpSpeed = Math.max(1, Math.min(6, Number(body.autoMineTpSpeed) || 4))
+    if (body.autoMineDistance != null) p._amMiningDistance = Math.max(2.5, Math.min(5, Number(body.autoMineDistance) || 4.2))
+    if (body.autoMineAutoEat != null) p._amAutoEat = !!body.autoMineAutoEat
+    if (body.autoMineAutoCollect != null) p._amAutoCollect = !!body.autoMineAutoCollect
+    if (body.autoMineMinHealth != null) p._amMinHealth = Math.max(1, Math.min(20, Number(body.autoMineMinHealth) || 8))
+    if (body.autoMineMinVein != null || body.autoMineRadius != null || body.autoMineWalkSpeed != null || body.autoMineTpSpeed != null || body.autoMineDistance != null || body.autoMineAutoEat != null || body.autoMineAutoCollect != null || body.autoMineMinHealth != null) automine.syncMiningSettings(p)
     if (body.tpMineTp != null) p._tpmineTpEnabled = !!body.tpMineTp
-    if (body.tpMineHop != null) p._tpmineTpHop = Math.max(2, Math.min(6, Number(body.tpMineHop) || 4))
-    if (body.tpMineRadius != null) p._tpmineRadius = Math.max(16, Math.min(96, Number(body.tpMineRadius) || 48))
+    if (body.tpMineHop != null) p._tpmineTpHop = Math.max(1, Math.min(6, Number(body.tpMineHop) || 4))
+    if (body.tpMineRadius != null) p._tpmineRadius = Math.max(8, Math.min(128, Number(body.tpMineRadius) || 48))
     if (Array.isArray(body.tpMineOres)) {
-      p._tpmineOres = body.tpMineOres.length ? body.tpMineOres.map(String) : ['all']
+      p._tpmineOres = body.tpMineOres.map(String).filter(id => require('./modules/tpmine').typeOptions.some(option => option.id === id))
       p._tpmineTarget = null
     }
+    if (body.tpMineMinVein != null) p._tpmineMinVein = Math.max(1, Math.min(64, Number(body.tpMineMinVein) || 1))
+    if (body.tpMineDistance != null) p._tpmineMiningDistance = Math.max(2.5, Math.min(5, Number(body.tpMineDistance) || 4.2))
+    if (body.tpMineMinHealth != null) p._tpmineMinHealth = Math.max(1, Math.min(20, Number(body.tpMineMinHealth) || 8))
+    if (body.tpMineAutoCollect != null) p._tpmineAutoCollect = !!body.tpMineAutoCollect
 
     if (body.fly != null) {
       const flyMod = require('./modules/fly')
@@ -384,10 +444,8 @@ function createVanishProxyManager () {
     if (body.flyAntiborder != null) p._flyAntiborder = !!body.flyAntiborder
     if (body.creativeFly != null) p._cflyEnabled = !!body.creativeFly
 
-    if (body.disabler != null) {
-      p._disablerEnabled = !!body.disabler
-      p._lifeboatModeEnabled = !!body.disabler
-    }
+    if (body.disabler === true) throw new Error('Disabler is unavailable; use relay diagnostics instead')
+    if (body.disabler === false) { p._disablerEnabled = false; p._lifeboatModeEnabled = false }
     if (body.disablerMode && ['lifeboat', 'sml', 'sm'].includes(String(body.disablerMode).toLowerCase())) {
       p._disablerMode = String(body.disablerMode).toLowerCase()
     }

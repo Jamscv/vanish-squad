@@ -1,10 +1,23 @@
 node_modules/
 build/
 dist/
+windows-companion/bin/
+windows-companion/obj/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
 .bot-data/
+*.pem
+*.key
+*.p12
+*.pfx
+*.token
+*-bed-cache.json
+*-live-cache.json
+*-xbl-cache.json
+.private/
+.credentials/
+*.pid
 

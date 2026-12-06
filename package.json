@@ -1,23 +1,25 @@
 {
-  "name": "react-example",
+  "name": "vanish-proxy",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "start": "node server.ts",
+    "dev": "node --experimental-ffi --import=tsx server.ts",
+    "start": "node --experimental-ffi --import=tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "node scripts/clean.mjs",
+    "test": "node --test",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
+    "@jsprismarine/native-network": "0.28.0",
     "@jsprismarine/nethernet": "0.28.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.1.1",
-    "bedrock-protocol": "^3.61.0",
+    "bedrock-protocol": "3.61.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "firebase": "^13.4.0",
@@ -38,10 +40,20 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "@types/express": "^4.17.21"
+  },
+  "engines": {
+    "node": ">=26.4.0"
+  },
+  "allowScripts": {
+    "@firebase/util@1.15.3": true,
+    "@jsprismarine/native-network@0.28.0": true,
+    "esbuild@0.28.2": true,
+    "protobufjs@7.6.6": true,
+    "raknet-native@1.2.3": true
   }
 }

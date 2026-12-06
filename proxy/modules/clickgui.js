@@ -4,8 +4,7 @@ const { registerCommand, sendMessage } = require('./chat-commands')
 const theme = require('../core/theme')
 const { setFlyState, sendFlyAbilities } = require('./fly')
 
-const ORE_PRESETS = ['all', 'diamond', 'ancient_debris', 'iron', 'gold', 'emerald', 'coal', 'lapis', 'redstone', 'copper']
-const DISABLER_MODES = ['lifeboat', 'sml', 'sm']
+const ORE_PRESETS = ['diamond', 'ancient_debris', 'iron', 'gold', 'emerald', 'coal', 'lapis', 'redstone', 'copper', 'quartz']
 
 function nextFormId (player) {
   player._clickGuiNextId = (player._clickGuiNextId || 881000) + 1
@@ -69,29 +68,40 @@ function openCategoryForm (player, cat) {
   }
 
   if (cat === 'world') {
-    const curOre = Array.isArray(player._tpmineOres) && player._tpmineOres[0] ? player._tpmineOres[0] : 'all'
-    const oreIdx = Math.max(0, ORE_PRESETS.indexOf(curOre))
+    const chosen = player._amTypes || {}
     sendForm(player, {
       type: 'custom_form',
-      title: '§4§lClickGUI §8| §fWorld & TP-Mine',
+      title: '§4§lClickGUI §8| §fAutoMine y TP-Mine',
       content: [
-        { type: 'toggle', text: 'TP-Mine Autónomo', default: !!player._tpmineEnabled },
-        { type: 'toggle', text: 'TP-Hop hacia menas', default: player._tpmineTpEnabled !== false },
-        { type: 'slider', text: 'Distancia Hop (bloques)', min: 2, max: 6, step: 1, default: Math.round(player._tpmineTpHop || 4) },
-        { type: 'slider', text: 'Radio de Escaneo', min: 16, max: 96, step: 8, default: Math.round(player._tpmineRadius || 48) },
-        { type: 'dropdown', text: 'Mineral Objetivo', options: ORE_PRESETS, default: oreIdx }
+        { type: 'toggle', text: 'AutoMine · movimiento normal', default: !!player._amEnabled },
+        { type: 'toggle', text: 'TP-Mine · teletransporte autorizado', default: !!player._tpmineEnabled && !player._amEnabled },
+        { type: 'slider', text: 'Velocidad de salto', min: 1, max: 6, step: 1, default: Math.round(player._tpmineTpHop || 4) },
+        { type: 'slider', text: 'Radio de búsqueda', min: 8, max: 128, step: 4, default: Math.round(player._amRadius || player._tpmineRadius || 48) },
+        { type: 'slider', text: 'Tamaño mínimo de veta', min: 1, max: 16, step: 1, default: Math.round(player._amMinVein || player._tpmineMinVein || 1) },
+        { type: 'slider', text: 'Distancia de minería', min: 2.5, max: 5, step: 0.1, default: Number(player._amMiningDistance || player._tpmineMiningDistance || 4.2) },
+        { type: 'slider', text: 'Salud mínima', min: 1, max: 20, step: 1, default: Math.round(player._amMinHealth || player._tpmineMinHealth || 8) },
+        { type: 'toggle', text: 'AutoEat', default: player._amAutoEat !== false },
+        { type: 'toggle', text: 'AutoCollect', default: player._amAutoCollect !== false },
+        ...ORE_PRESETS.map(id => ({ type: 'toggle', text: `Mineral: ${id}`, default: !!chosen[id] }))
       ]
     }, (vals) => {
       if (!Array.isArray(vals)) return openMainMenu(player)
-      player._tpmineEnabled = !!vals[0]
-      player._amEnabled = !!vals[0]
-      player._tpmineTpEnabled = !!vals[1]
+      const automine = require('./automine')
+      const tpmine = require('./tpmine')
       player._tpmineTpHop = Number(vals[2]) || 4
-      player._tpmineRadius = Number(vals[3]) || 48
-      const picked = ORE_PRESETS[Number(vals[4]) || 0] || 'all'
-      player._tpmineOres = [picked]
+      player._amRadius = Math.max(8, Math.min(128, Number(vals[3]) || 48))
+      player._amMinVein = Math.max(1, Math.min(64, Number(vals[4]) || 1))
+      player._amMiningDistance = Math.max(2.5, Math.min(5, Number(vals[5]) || 4.2))
+      player._amMinHealth = Math.max(1, Math.min(20, Number(vals[6]) || 8))
+      player._amAutoEat = !!vals[7]
+      player._amAutoCollect = !!vals[8]
+      player._amTypes = Object.fromEntries(ORE_PRESETS.map((id, i) => [id, !!vals[9 + i]]))
+      automine.syncMiningSettings(player)
+      if (vals[0]) automine.setAutoMineEnabled(player, true)
+      else if (vals[1]) tpmine.setTPMineEnabled(player, true)
+      else tpmine.setTPMineEnabled(player, false)
       player._tpmineTarget = null
-      sendMessage(player, theme.line('ClickGUI', `TP-Mine ${player._tpmineEnabled ? 'ON' : 'OFF'} (${picked})`))
+      sendMessage(player, theme.line('ClickGUI', `AutoMine ${player._amEnabled ? 'ON' : 'OFF'} · TP-Mine ${player._tpmineEnabled && !player._amEnabled ? 'ON' : 'OFF'}`))
     })
     return
   }
@@ -123,23 +133,16 @@ function openCategoryForm (player, cat) {
   }
 
   if (cat === 'exploits') {
-    const modeIdx = Math.max(0, DISABLER_MODES.indexOf(player._disablerMode || 'lifeboat'))
     sendForm(player, {
       type: 'custom_form',
-      title: '§4§lClickGUI §8| §fExploits & Disabler',
+      title: '§4§lClickGUI §8| §fMovement protection',
       content: [
-        { type: 'toggle', text: 'Disabler Anti-Cheat', default: !!(player._disablerEnabled || player._lifeboatModeEnabled) },
-        { type: 'dropdown', text: 'Modo Disabler', options: ['lifeboat', 'sml', 'sm (tick 0)'], default: modeIdx },
         { type: 'toggle', text: 'NoFall (Anti-Caída)', default: !!player._nofallEnabled }
       ]
     }, (vals) => {
       if (!Array.isArray(vals)) return openMainMenu(player)
-      const on = !!vals[0]
-      player._disablerEnabled = on
-      player._lifeboatModeEnabled = on
-      player._disablerMode = DISABLER_MODES[Number(vals[1]) || 0] || 'lifeboat'
-      player._nofallEnabled = !!vals[2]
-      sendMessage(player, theme.line('ClickGUI', `Disabler ${on ? 'ON' : 'OFF'} (${player._disablerMode})`))
+      player._nofallEnabled = !!vals[0]
+      sendMessage(player, theme.line('ClickGUI', 'Protección de movimiento actualizada'))
     })
     return
   }
@@ -173,9 +176,8 @@ function openCategoryForm (player, cat) {
 
 function openMainMenu (player) {
   const kaStatus = player._kaBeastMode ? '§cBESTIA' : (player._kaEnabled ? '§aON' : '§7OFF')
-  const mineStatus = player._tpmineEnabled ? '§aON' : '§7OFF'
+  const mineStatus = player._tpmineEnabled && !player._amEnabled ? '§aON' : '§7OFF'
   const flyStatus = player._flyEnabled ? '§aON' : '§7OFF'
-  const disStatus = (player._disablerEnabled || player._lifeboatModeEnabled) ? `§a${(player._disablerMode || 'lifeboat').toUpperCase()}` : '§7OFF'
 
   sendForm(player, {
     type: 'form',
@@ -183,9 +185,9 @@ function openMainMenu (player) {
     content: `§7Selecciona una categoría para alternar o configurar módulos en tiempo real:`,
     buttons: [
       { text: `§l§cCombat §r§8(${kaStatus}§8)\n§7KillAura · Modo Bestia · TPAura · Crits` },
-      { text: `§l§6World §r§8(TP-Mine ${mineStatus}§8)\n§7TP-Mine · TP-Hop · Minerales · Radio` },
+      { text: `§l§6World §r§8(AutoMine ${player._amEnabled ? '§aON' : '§7OFF'}§8)\n§7AutoMine · TP-Mine · Vetas · AutoEat` },
       { text: `§l§bMovement §r§8(Fly ${flyStatus}§8)\n§7Fly · CreativeFly · Anti-Borde · NoClip` },
-      { text: `§l§dExploits §r§8(Disabler ${disStatus}§8)\n§7Disabler Lifeboat/SML/SM · NoFall` },
+      { text: `§l§dMovement §r§8(NoFall)\n§7Ajustes de movimiento` },
       { text: `§l§eRender & HUD\n§7Arraylist · OreESP · StorageESP · Tracers` }
     ]
   }, (idx) => {

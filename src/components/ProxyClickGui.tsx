@@ -16,6 +16,21 @@ export interface ClickGuiModulesState {
   tpMineHop: number
   tpMineRadius: number
   tpMineOres: string[]
+  autoMine: boolean
+  autoMineTypes: Record<string, boolean>
+  autoMineMinVein: number
+  autoMineRadius: number
+  autoMineWalkSpeed: number
+  autoMineTpSpeed: number
+  autoMineDistance: number
+  autoMineAutoEat: boolean
+  autoMineAutoCollect: boolean
+  autoMineMinHealth: number
+  autoMineState: string
+  tpMineMinVein: number
+  tpMineDistance: number
+  tpMineMinHealth: number
+  tpMineAutoCollect: boolean
   fly: boolean
   flyHSpeed: number
   flyVSpeed: number
@@ -62,6 +77,8 @@ const DEFAULT_POSITIONS: Record<CategoryId, ColumnPos> = {
 }
 
 const STORAGE_KEY = 'vp_clickgui_layout_v1'
+const KEYBIND_STORAGE_KEY = 'vp_clickgui_keybinds_v1'
+const KEYBINDABLE_IDS = new Set(['automine', 'tpmine', 'arraylist', 'fullbright', 'oreesp', 'storageesp', 'tracers', 'radar', 'killaura', 'beastmode', 'crit', 'tpaura', 'infreach', 'aimbot', 'fly', 'creativefly', 'noclip', 'antiborder', 'nofall', 'clickguisneak', 'joinmsg', 'clickgui'])
 
 interface SettingControl {
   kind: 'slider' | 'toggle' | 'choice' | 'ores'
@@ -82,13 +99,12 @@ interface GuiModuleDef {
 }
 
 const ORE_LIST = [
-  { id: 'all', label: 'All' },
-  { id: 'diamond', label: 'Diamond' },
-  { id: 'ancient_debris', label: 'Debris' },
-  { id: 'iron', label: 'Iron' },
-  { id: 'gold', label: 'Gold' },
-  { id: 'emerald', label: 'Emerald' },
-  { id: 'coal', label: 'Coal' }
+  { id: 'all', label: 'All' }, { id: 'diamond', label: 'Diamond' },
+  { id: 'ancient_debris', label: 'Debris' }, { id: 'iron', label: 'Iron' },
+  { id: 'gold', label: 'Gold' }, { id: 'emerald', label: 'Emerald' },
+  { id: 'coal', label: 'Coal' }, { id: 'lapis', label: 'Lapis' },
+  { id: 'redstone', label: 'Redstone' }, { id: 'copper', label: 'Copper' },
+  { id: 'quartz', label: 'Quartz' }
 ]
 
 export function ProxyClickGui ({
@@ -99,6 +115,11 @@ export function ProxyClickGui ({
 }: ProxyClickGuiProps) {
   const [query, setQuery] = useState('')
   const [expandedMod, setExpandedMod] = useState<string | null>('killaura')
+  const [bindingId, setBindingId] = useState<string | null>(null)
+  const [keybinds, setKeybinds] = useState<Record<string, string>>(() => {
+    try { return JSON.parse(localStorage.getItem(KEYBIND_STORAGE_KEY) || '{}') } catch { return {} }
+  })
+  const [keybindsLoaded, setKeybindsLoaded] = useState(false)
   const [layout, setLayout] = useState<Record<CategoryId, ColumnPos>>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY)
@@ -112,6 +133,20 @@ export function ProxyClickGui ({
       localStorage.setItem(STORAGE_KEY, JSON.stringify(layout))
     } catch { /* ignore */ }
   }, [layout])
+
+  useEffect(() => {
+    let active = true
+    void fetch('/api/proxy/keybinds').then(response => response.ok ? response.json() : null).then(payload => {
+      if (active && payload?.keybinds && typeof payload.keybinds === 'object') setKeybinds(payload.keybinds)
+    }).catch(() => {}).finally(() => { if (active) setKeybindsLoaded(true) })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (!keybindsLoaded) return
+    try { localStorage.setItem(KEYBIND_STORAGE_KEY, JSON.stringify(keybinds)) } catch { /* ignore */ }
+    void fetch('/api/proxy/keybinds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keybinds }) }).catch(() => {})
+  }, [keybinds, keybindsLoaded])
 
   const dragRef = useRef<{
     cat: CategoryId
@@ -191,42 +226,6 @@ export function ProxyClickGui ({
     ],
     Exploits: [
       {
-        id: 'disabler',
-        name: 'Disabler',
-        enabled: !!modules.disabler,
-        onToggle: () => onUpdateModule({ disabler: !modules.disabler }),
-        settings: [
-          {
-            kind: 'choice',
-            label: 'Mode',
-            key: 'disablerMode',
-            choices: [
-              { id: 'lifeboat', label: 'Lifeboat' },
-              { id: 'sml', label: 'SML' },
-              { id: 'sm', label: 'SM Tick0' }
-            ]
-          }
-        ]
-      },
-      {
-        id: 'lifeboatmode',
-        name: 'LifeboatMode',
-        enabled: !!modules.disabler && modules.disablerMode === 'lifeboat',
-        onToggle: () => onUpdateModule({ disabler: !(modules.disabler && modules.disablerMode === 'lifeboat'), disablerMode: 'lifeboat' })
-      },
-      {
-        id: 'smlmode',
-        name: 'SMLOscillator',
-        enabled: !!modules.disabler && modules.disablerMode === 'sml',
-        onToggle: () => onUpdateModule({ disabler: !(modules.disabler && modules.disablerMode === 'sml'), disablerMode: 'sml' })
-      },
-      {
-        id: 'smtick0',
-        name: 'SMTickZero',
-        enabled: !!modules.disabler && modules.disablerMode === 'sm',
-        onToggle: () => onUpdateModule({ disabler: !(modules.disabler && modules.disablerMode === 'sm'), disablerMode: 'sm' })
-      },
-      {
         id: 'nofall',
         name: 'NoFall',
         enabled: !!modules.noFall,
@@ -266,22 +265,42 @@ export function ProxyClickGui ({
     ],
     World: [
       {
-        id: 'tpmine',
-        name: 'TPMine',
-        enabled: !!modules.tpMine,
-        onToggle: () => onUpdateModule({ tpMine: !modules.tpMine }),
+        id: 'automine',
+        name: 'AutoMine',
+        enabled: !!modules.autoMine,
+        onToggle: () => onUpdateModule({ autoMine: !modules.autoMine }),
         settings: [
-          { kind: 'toggle', label: 'TP-Hop', key: 'tpMineTp' },
-          { kind: 'slider', label: 'Hop Dist', key: 'tpMineHop', min: 2, max: 6, step: 0.5 },
-          { kind: 'slider', label: 'Radius', key: 'tpMineRadius', min: 16, max: 96, step: 8 },
-          { kind: 'ores', label: 'Ores', key: 'tpMineOres' }
+          { kind: 'slider', label: 'Veta mínima', key: 'autoMineMinVein', min: 1, max: 16, step: 1 },
+          { kind: 'slider', label: 'Radio de búsqueda', key: 'autoMineRadius', min: 8, max: 128, step: 4 },
+          { kind: 'slider', label: 'Velocidad al caminar', key: 'autoMineWalkSpeed', min: 0.12, max: 0.6, step: 0.04 },
+          { kind: 'slider', label: 'Distancia de minería', key: 'autoMineDistance', min: 2.5, max: 5, step: 0.1 },
+          { kind: 'slider', label: 'Salud mínima', key: 'autoMineMinHealth', min: 1, max: 20, step: 1 },
+          { kind: 'toggle', label: 'AutoEat', key: 'autoMineAutoEat' },
+          { kind: 'toggle', label: 'AutoCollect', key: 'autoMineAutoCollect' },
+          { kind: 'ores', label: 'Minerales', key: 'autoMineTypes' }
         ]
       },
       {
-        id: 'tpminehop',
-        name: 'TPMineHop',
-        enabled: modules.tpMineTp !== false,
-        onToggle: () => onUpdateModule({ tpMineTp: !(modules.tpMineTp !== false) })
+        id: 'tpmine',
+        name: 'TP-Mine',
+        enabled: !!modules.tpMine,
+        onToggle: () => onUpdateModule({ tpMine: !modules.tpMine }),
+        settings: [
+          { kind: 'toggle', label: 'Movimiento por teletransporte autorizado', key: 'tpMineTp' },
+          { kind: 'slider', label: 'Velocidad de salto', key: 'tpMineHop', min: 1, max: 6, step: 0.5 },
+          { kind: 'slider', label: 'Radio de búsqueda', key: 'tpMineRadius', min: 8, max: 128, step: 4 },
+          { kind: 'slider', label: 'Veta mínima', key: 'tpMineMinVein', min: 1, max: 16, step: 1 },
+          { kind: 'slider', label: 'Distancia de minería', key: 'tpMineDistance', min: 2.5, max: 5, step: 0.1 },
+          { kind: 'slider', label: 'Salud mínima', key: 'tpMineMinHealth', min: 1, max: 20, step: 1 },
+          { kind: 'toggle', label: 'AutoCollect', key: 'tpMineAutoCollect' },
+          { kind: 'ores', label: 'Minerales', key: 'tpMineOres' }
+        ]
+      },
+      {
+        id: 'lifeboatdiagnostics',
+        name: 'RelayDiagnostics',
+        enabled: false,
+        onToggle: () => onRunCommand('.lifeboatmode diagnose')
       },
       {
         id: 'surfacetp',
@@ -342,7 +361,7 @@ export function ProxyClickGui ({
         onToggle: () => onUpdateModule({ joinMessage: !modules.joinMessage })
       },
       {
-        id: 'openform',
+        id: 'clickgui',
         name: 'OpenMCMenu',
         enabled: false,
         onToggle: () => onUpdateModule({ openInGameGui: true })
@@ -350,14 +369,53 @@ export function ProxyClickGui ({
     ]
   }), [modules, onRunCommand, onUpdateModule])
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName || '')) return
+      if (bindingId) {
+        if (['ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight', 'MetaLeft', 'MetaRight'].includes(event.code)) return
+        event.preventDefault()
+        if (event.key === 'Escape') { setBindingId(null); return }
+        const code = event.code
+        setKeybinds(previous => {
+          const modifiers = [event.ctrlKey && 'CTRL', event.altKey && 'ALT', event.shiftKey && 'SHIFT'].filter(Boolean)
+          const combo = [...modifiers, code].join('+')
+          const next = Object.fromEntries(Object.entries(previous).filter(([id, bound]) => id !== bindingId && bound !== combo))
+          if (code !== 'Escape' && code !== 'Insert') next[bindingId] = combo
+          return next
+        })
+        setBindingId(null)
+        return
+      }
+      if (event.code === 'Insert') return
+      const modifiers = [event.ctrlKey && 'CTRL', event.altKey && 'ALT', event.shiftKey && 'SHIFT'].filter(Boolean)
+      const combo = [...modifiers, event.code].join('+')
+      const match = Object.entries(keybinds).find(([, code]) => code === combo)
+      if (!match || event.repeat) return
+      const mod = Object.values(categories).flat().find(item => item.id === match[0])
+      if (mod) { event.preventDefault(); mod.onToggle() }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [bindingId, categories, keybinds])
+
   const getSettingValue = (key: string): unknown => {
     return (modules as unknown as Record<string, unknown>)[key]
   }
 
-  const toggleOre = (oreId: string) => {
+  const toggleOre = (oreId: string, key: string) => {
+    if (key === 'autoMineTypes') {
+      const current = modules.autoMineTypes || {}
+      const next = oreId === 'all'
+        ? Object.fromEntries(ORE_LIST.filter(o => o.id !== 'all').map(o => [o.id, !ORE_LIST.filter(option => option.id !== 'all').every(option => current[option.id] === true)]))
+        : { ...current, [oreId]: !current[oreId], all: false }
+      onUpdateModule({ autoMineTypes: next })
+      return
+    }
     const cur = modules.tpMineOres || ['all']
     if (oreId === 'all') {
-      onUpdateModule({ tpMineOres: ['all'] })
+      onUpdateModule({ tpMineOres: cur.includes('all') ? [] : ['all'] })
       return
     }
     const clean = cur.filter(x => x !== 'all')
@@ -472,6 +530,13 @@ export function ProxyClickGui ({
                             }`}
                           >
                             <span className="truncate">{mod.name}</span>
+                            <span className="flex items-center gap-1">
+                              {KEYBINDABLE_IDS.has(mod.id) && <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); setBindingId(mod.id) }}
+                                className={`text-[9px] font-mono px-1 py-0.5 border ${bindingId === mod.id ? 'border-amber-400 text-amber-200' : 'border-white/10 text-zinc-500 hover:text-zinc-200'}`}
+                                title="Asignar atajo para el dashboard enfocado"
+                              >{bindingId === mod.id ? 'PULSA' : keybinds[mod.id]?.replace(/^(CTRL|ALT|SHIFT)\+/g, '').replace(/^(Key|Digit|Numpad)/, '') || 'KEY'}</button>}
                             {mod.settings?.length ? (
                               <button
                                 type="button"
@@ -485,6 +550,7 @@ export function ProxyClickGui ({
                                 {isExpanded ? 'v' : '>'}
                               </button>
                             ) : null}
+                            </span>
                           </div>
 
                           {/* Ajustes desplegables dentro de la columna */}
@@ -537,7 +603,7 @@ export function ProxyClickGui ({
                                           <button
                                             key={c.id}
                                             type="button"
-                                            onClick={() => onUpdateModule({ disabler: true, [st.key]: c.id })}
+                                            onClick={() => onUpdateModule({ [st.key]: c.id })}
                                             className={`px-1 py-0.5 border text-[10px] font-mono ${
                                               cur === c.id
                                                 ? 'border-[#dc2626] bg-[#dc2626]/20 text-[#ff4a4a]'
@@ -552,18 +618,22 @@ export function ProxyClickGui ({
                                   )
                                 }
                                 if (st.kind === 'ores') {
-                                  const curOres = modules.tpMineOres || ['all']
+                                  const curOres = st.key === 'autoMineTypes'
+                                    ? Object.entries(modules.autoMineTypes || {}).filter(([, enabled]) => enabled).map(([id]) => id)
+                                    : (modules.tpMineOres || ['all'])
                                   return (
                                     <div key={st.key} className="flex flex-col gap-1">
                                       <span className="text-zinc-400">{st.label}</span>
                                       <div className="flex flex-wrap gap-1">
                                         {ORE_LIST.map(o => {
-                                          const active = curOres.includes(o.id)
+                                          const active = o.id === 'all'
+                                            ? (st.key === 'autoMineTypes' ? ORE_LIST.filter(option => option.id !== 'all').every(option => curOres.includes(option.id)) : curOres.includes('all'))
+                                            : curOres.includes(o.id)
                                           return (
                                             <button
                                               key={o.id}
                                               type="button"
-                                              onClick={() => toggleOre(o.id)}
+                                              onClick={() => toggleOre(o.id, st.key)}
                                               className={`px-1.5 py-0.5 border text-[10px] ${
                                                 active
                                                   ? 'border-[#dc2626] bg-[#dc2626]/25 text-[#ff4a4a]'

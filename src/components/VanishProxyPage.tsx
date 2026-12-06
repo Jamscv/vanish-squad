@@ -59,10 +59,28 @@ interface ProxyModulesState {
   tpMineHop: number
   tpMineRadius: number
   tpMineOres: string[]
+  tpMineMinVein: number
+  tpMineDistance: number
+  tpMineMinHealth: number
+  tpMineAutoCollect: boolean
   tpMineState: string
   tpMineMinedCount: number
   tpMineLastAction: string
   tpMineTarget: { key: string; x: number; y: number; z: number; name: string } | null
+  autoMine: boolean
+  autoMineTypes: Record<string, boolean>
+  autoMineMinVein: number
+  autoMineRadius: number
+  autoMineWalkSpeed: number
+  autoMineTpSpeed: number
+  autoMineDistance: number
+  autoMineAutoEat: boolean
+  autoMineAutoCollect: boolean
+  autoMineMinHealth: number
+  autoMineState: string
+  autoMineMinedCount: number
+  autoMineLastAction: string
+  autoMineTarget: { key: string; x: number; y: number; z: number; name: string } | null
   nearestOre: { key: string; x: number; y: number; z: number; name: string; dist?: number } | null
   fly: boolean
   flyHSpeed: number
@@ -100,6 +118,21 @@ const DEFAULT_CLICKGUI_MODULES: ClickGuiModulesState = {
   tpMineHop: 4.5,
   tpMineRadius: 48,
   tpMineOres: ['all'],
+  tpMineMinVein: 1,
+  tpMineDistance: 4.2,
+  tpMineMinHealth: 8,
+  tpMineAutoCollect: true,
+  autoMine: false,
+  autoMineTypes: { diamond: true, iron: true },
+  autoMineMinVein: 1,
+  autoMineRadius: 48,
+  autoMineWalkSpeed: 0.38,
+  autoMineTpSpeed: 4,
+  autoMineDistance: 4.2,
+  autoMineAutoEat: true,
+  autoMineAutoCollect: true,
+  autoMineMinHealth: 8,
+  autoMineState: 'idle',
   fly: false,
   flyHSpeed: 1.5,
   flyVSpeed: 1.0,
@@ -173,10 +206,11 @@ const ORE_OPTIONS: Array<{ id: string; label: string }> = [
   { id: 'coal', label: 'Carbón' },
   { id: 'lapis', label: 'Lapislázuli' },
   { id: 'redstone', label: 'Redstone' },
-  { id: 'copper', label: 'Cobre' }
+  { id: 'copper', label: 'Cobre' },
+  { id: 'quartz', label: 'Cuarzo' }
 ]
 
-const VERSIONS = ['1.26.60', '1.26.51', '1.26.45', '1.26.40', '1.26.30', '1.21.80', '1.21.60', '1.21.50', '1.21.0']
+const VERSIONS = ['1.26.65', '1.26.60', '1.26.51', '1.26.45', '1.26.40', '1.26.30', '1.21.80', '1.21.60', '1.21.50', '1.21.0']
 
 export function VanishProxyPage () {
   const [proxyState, setProxyState] = useState<ProxyStatusResponse | null>(null)
@@ -186,12 +220,22 @@ export function VanishProxyPage () {
   const [copiedCode, setCopiedCode] = useState(false)
   const [viewMode, setViewMode] = useState<'clickgui' | 'panel'>('clickgui')
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (event.code !== 'Insert' || target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName || '')) return
+      event.preventDefault()
+      setViewMode(value => value === 'clickgui' ? 'panel' : 'clickgui')
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   // Form config
   const [proxyPort, setProxyPort] = useState('19132')
-  const [destHost, setDestHost] = useState('play.lbsg.net')
-  const [destPort, setDestPort] = useState('19132')
+  const [destHost, setDestHost] = useState('127.0.0.1')
+  const [destPort, setDestPort] = useState('19133')
   const [version, setVersion] = useState('1.26.60')
-  const [offline, setOffline] = useState(false)
   const [configDirty, setConfigDirty] = useState(false)
 
   // Console command
@@ -210,7 +254,6 @@ export function VanishProxyPage () {
           setDestHost(data.config.destHost)
           setDestPort(String(data.config.destPort))
           setVersion(data.config.version)
-          setOffline(!!data.config.offline)
         }
         if (data.players.length && (!selectedPlayerKey || !data.players.some(p => p.key === selectedPlayerKey))) {
           setSelectedPlayerKey(data.players[0].key)
@@ -250,10 +293,9 @@ export function VanishProxyPage () {
     try {
       await postJson('/api/proxy/config', {
         proxyPort: Number(proxyPort) || 19132,
-        destHost: destHost.trim() || 'play.lbsg.net',
-        destPort: Number(destPort) || 19132,
+        destHost: destHost.trim() || '127.0.0.1',
+        destPort: Number(destPort) || 19133,
         version,
-        offline
       })
       setConfigDirty(false)
     } catch (e) {
@@ -268,10 +310,9 @@ export function VanishProxyPage () {
     try {
       await postJson('/api/proxy/start', {
         proxyPort: Number(proxyPort) || 19132,
-        destHost: destHost.trim() || 'play.lbsg.net',
-        destPort: Number(destPort) || 19132,
+        destHost: destHost.trim() || '127.0.0.1',
+        destPort: Number(destPort) || 19133,
         version,
-        offline
       })
       setConfigDirty(false)
     } catch (e) {
@@ -357,6 +398,16 @@ export function VanishProxyPage () {
     const exists = clean.includes(oreId)
     const next = exists ? clean.filter(x => x !== oreId) : [...clean, oreId]
     updateModule({ tpMineOres: next.length ? next : ['all'] })
+  }
+
+  const toggleAutoMineOre = (oreId: string) => {
+    if (!activePlayer) return
+    const current = activePlayer.modules.autoMineTypes || { diamond: true, iron: true }
+    const keys = ORE_OPTIONS.filter(ore => ore.id !== 'all').map(ore => ore.id)
+    const next = oreId === 'all'
+      ? Object.fromEntries(keys.map(id => [id, true]))
+      : { ...current, [oreId]: !current[oreId] }
+    updateModule({ autoMineTypes: next })
   }
 
   const copyMsaCode = () => {
@@ -507,23 +558,10 @@ export function VanishProxyPage () {
               {VERSIONS.map(v => <option key={v} value={v}>{v}</option>)}
             </select>
           </label>
-          <div className="flex flex-col justify-end">
-            <button
-              type="button"
-              onClick={() => { setOffline(!offline); setConfigDirty(true) }}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
-                offline
-                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-                  : 'border-sky-500/40 bg-sky-500/15 text-sky-200'
-              }`}
-            >
-              {offline ? 'Modo Offline' : 'Xbox Live Auth'}
-            </button>
-          </div>
         </div>
 
         {/* Inicio de sesion Xbox Live */}
-        {!offline && (
+        {(
           <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg bg-black/30 border border-white/[0.07]">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className={`px-2 py-0.5 rounded font-mono text-[11px] border ${
@@ -801,7 +839,7 @@ export function VanishProxyPage () {
           )}
         </section>
 
-        {/* 2. TP-Mine Autonomo */}
+        {/* 2. AutoMine: mined blocks are within normal reach; no player movement */}
         <section className="vs-glass-panel p-5 flex flex-col gap-4">
           <div className="flex items-center justify-between border-b border-white/[0.07] pb-3">
             <div className="flex items-center gap-2.5">
@@ -809,69 +847,77 @@ export function VanishProxyPage () {
                 <Pickaxe className="w-4 h-4 text-amber-400" />
               </div>
               <div>
-                <h2 className="font-display text-sm font-bold text-white">TP-Mine Autónomo</h2>
-                <p className="text-[11px] text-zinc-400">Escáner de chunks, TP-Hop, Anti-Asfixia y recogida de menas</p>
+                <h2 className="font-display text-sm font-bold text-white">AutoMine</h2>
+                <p className="text-[11px] text-zinc-400">Minerales cargados al alcance normal; sin movimiento automático</p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => updateModule({ tpMine: !mod?.tpMine })}
+              onClick={() => updateModule({ autoMine: !mod?.autoMine })}
               className={`px-3.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
-                mod?.tpMine
+                mod?.autoMine
                   ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
                   : 'border-white/10 bg-white/[0.04] text-zinc-400'
               }`}
             >
-              {mod?.tpMine ? 'TP-Mine ON' : 'TP-Mine OFF'}
+              {mod?.autoMine ? 'AutoMine ON' : 'AutoMine OFF'}
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-2 gap-3 text-xs">
             <button
               type="button"
-              onClick={() => updateModule({ tpMineTp: !(mod?.tpMineTp !== false) })}
+              onClick={() => updateModule({ autoMineAutoCollect: !(mod?.autoMineAutoCollect !== false) })}
               className={`px-2.5 py-1.5 rounded-lg border text-left transition-colors ${
-                mod?.tpMineTp !== false ? 'border-[var(--vs-accent)] bg-white/10 text-white' : 'border-white/10 bg-white/[0.02] text-zinc-400'
+                mod?.autoMineAutoCollect !== false ? 'border-[var(--vs-accent)] bg-white/10 text-white' : 'border-white/10 bg-white/[0.02] text-zinc-400'
               }`}
             >
-              TP-Hop: {mod?.tpMineTp !== false ? 'ON' : 'Caminar'}
+              AutoCollect: {mod?.autoMineAutoCollect !== false ? 'ON' : 'OFF'}
+            </button>
+            <button type="button" onClick={() => updateModule({ autoMineAutoEat: !(mod?.autoMineAutoEat !== false) })} className={`px-2.5 py-1.5 rounded-lg border text-left ${mod?.autoMineAutoEat !== false ? 'border-[var(--vs-accent)] bg-white/10 text-white' : 'border-white/10 bg-white/[0.02] text-zinc-400'}`}>
+              AutoEat: {mod?.autoMineAutoEat !== false ? 'ON' : 'OFF'}
             </button>
             <label className="flex flex-col gap-1 text-zinc-400">
-              <span className="flex justify-between"><span>Paso Hop</span><span className="font-mono text-zinc-200 tabular-nums">{mod?.tpMineHop ?? 4}b</span></span>
+              <span className="flex justify-between"><span>Veta mínima</span><span className="font-mono text-zinc-200 tabular-nums">{mod?.autoMineMinVein ?? 1}</span></span>
               <input
                 type="range"
-                min={2}
-                max={6}
-                step={0.5}
-                value={mod?.tpMineHop ?? 4}
-                onChange={(e) => updateModule({ tpMineHop: Number(e.target.value) })}
+                min={1}
+                max={16}
+                step={1}
+                value={mod?.autoMineMinVein ?? 1}
+                onChange={(e) => updateModule({ autoMineMinVein: Number(e.target.value) })}
                 className="accent-[var(--vs-accent)]"
               />
             </label>
-            <label className="flex flex-col gap-1 text-zinc-400">
-              <span className="flex justify-between"><span>Radio</span><span className="font-mono text-zinc-200 tabular-nums">{mod?.tpMineRadius ?? 48}b</span></span>
-              <input
-                type="range"
-                min={16}
-                max={96}
-                step={8}
-                value={mod?.tpMineRadius ?? 48}
-                onChange={(e) => updateModule({ tpMineRadius: Number(e.target.value) })}
-                className="accent-[var(--vs-accent)]"
-              />
-            </label>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            {([
+              ['Radio', 'autoMineRadius', 8, 128, 4, 'b'],
+              ['Velocidad al caminar', 'autoMineWalkSpeed', 0.12, 0.6, 0.04, ''],
+              ['Distancia de minería', 'autoMineDistance', 2.5, 5, 0.1, 'b'],
+              ['Salud mínima', 'autoMineMinHealth', 1, 20, 1, '/20']
+            ] as const).map(([label, key, min, max, step, suffix]) => {
+              const value = Number(mod?.[key] ?? min)
+              return <label key={key} className="flex flex-col gap-1 text-zinc-400">
+                <span className="flex justify-between"><span>{label}</span><span className="font-mono text-zinc-200">{value}{suffix}</span></span>
+                <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => updateModule({ [key]: Number(e.target.value) })} className="accent-[var(--vs-accent)]" />
+              </label>
+            })}
           </div>
 
           <div>
             <div className="text-[11px] text-zinc-400 mb-1.5">Minerales objetivo:</div>
             <div className="flex flex-wrap gap-1.5">
               {ORE_OPTIONS.map(o => {
-                const selected = (mod?.tpMineOres || ['all']).includes(o.id)
+                const selected = o.id === 'all'
+                  ? ORE_OPTIONS.filter(option => option.id !== 'all').every(option => mod?.autoMineTypes?.[option.id] === true)
+                  : mod?.autoMineTypes?.[o.id] === true
                 return (
                   <button
                     key={o.id}
                     type="button"
-                    onClick={() => toggleOre(o.id)}
+                    onClick={() => toggleAutoMineOre(o.id)}
                     className={`px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
                       selected
                         ? 'border-amber-500/50 bg-amber-500/20 text-amber-100'
@@ -887,9 +933,9 @@ export function VanishProxyPage () {
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-2 border-t border-white/[0.06] font-mono tabular-nums">
             <span className="text-zinc-300">
-              Estado: <span className="text-amber-300">{mod?.tpMineState || 'idle'}</span> · {mod?.tpMineLastAction || 'Inactivo'}
+              Estado: <span className="text-amber-300">{mod?.autoMineState || 'idle'}</span> · {mod?.autoMineLastAction || 'Inactivo'}
             </span>
-            <span className="text-emerald-300">Minados: {mod?.tpMineMinedCount ?? 0}</span>
+            <span className="text-emerald-300">Minados: {mod?.autoMineMinedCount ?? 0}</span>
           </div>
         </section>
 
@@ -980,7 +1026,7 @@ export function VanishProxyPage () {
           </div>
         </section>
 
-        {/* 4. Disabler (Lifeboat / SML / SM) + ESP / HUD */}
+        {/* 4. HUD / diagnostics */}
         <section className="vs-glass-panel p-5 flex flex-col gap-4">
           <div className="flex items-center justify-between border-b border-white/[0.07] pb-3">
             <div className="flex items-center gap-2.5">
@@ -988,39 +1034,10 @@ export function VanishProxyPage () {
                 <Shield className="w-4 h-4 text-violet-400" />
               </div>
               <div>
-                <h2 className="font-display text-sm font-bold text-white">Disabler Anti-Cheat + HUD/ESP</h2>
-                <p className="text-[11px] text-zinc-400">Oscilación SML, Tick-0 SM, NoSlow y filtro de correcciones</p>
+                <h2 className="font-display text-sm font-bold text-white">HUD / ESP</h2>
+                <p className="text-[11px] text-zinc-400">Estado del Arraylist y herramientas de visualización</p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => updateModule({ disabler: !mod?.disabler })}
-              className={`px-3.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
-                mod?.disabler
-                  ? 'border-violet-500/50 bg-violet-500/25 text-violet-100'
-                  : 'border-white/10 bg-white/[0.04] text-zinc-400'
-              }`}
-            >
-              {mod?.disabler ? 'Disabler ON' : 'Disabler OFF'}
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-zinc-400">Modo Disabler:</span>
-            {(['lifeboat', 'sml', 'sm'] as const).map(mode => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => updateModule({ disabler: true, disablerMode: mode })}
-                className={`px-3 py-1 rounded-lg border font-mono uppercase transition-colors ${
-                  (mod?.disablerMode || 'lifeboat') === mode
-                    ? 'border-violet-500/50 bg-violet-500/20 text-violet-100'
-                    : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {mode === 'sm' ? 'SM (Tick 0)' : mode.toUpperCase()}
-              </button>
-            ))}
           </div>
 
           <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[11px]">

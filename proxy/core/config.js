@@ -5,16 +5,16 @@ const path = require('path')
 
 const DEFAULTS = {
   proxy: {
-    version: '1.26.30',
-    host: '0.0.0.0',
+    version: '1.26.60',
+    host: '127.0.0.1',
     port: 19132,
     motd: '§1§lVanish Proxy',
     levelName: '§1§lParadox §8| §fproxy',
     maxPlayers: 100
   },
   destination: {
-    host: 'play.lbsg.net',
-    port: 19132,
+    host: '127.0.0.1',
+    port: 19133,
     offline: false
   },
   theme: {

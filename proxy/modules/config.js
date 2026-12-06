@@ -11,7 +11,11 @@ try { fs.mkdirSync(CONFIG_DIR, { recursive: true }) } catch (_) {}
 
 const KEYS = [
   '_arraylistEnabled',
-  '_amEnabled', '_amTypes', '_amMinVein', '_amFilter', '_amPickupEnabled', '_lifeboatModeEnabled',
+  '_amEnabled', '_amTypes', '_amMinVein', '_amRadius', '_amWalkSpeed', '_amTpSpeed',
+  '_amMiningDistance', '_amAutoEat', '_amAutoCollect', '_amMinHealth', '_amEatAtHunger',
+  '_tpmineEnabled', '_tpmineTpEnabled', '_tpmineTpHop', '_tpmineRadius', '_tpmineOres',
+  '_tpmineMinVein', '_tpmineMiningDistance', '_tpmineWalkSpeed', '_tpmineAutoCollect', '_tpmineMinHealth',
+  '_lifeboatModeEnabled',
   '_joinMessageEnabled',
   '_aimbotEnabled', '_aimbotRange', '_aimbotSmooth',
   '_flyEnabled', '_flySpeed',

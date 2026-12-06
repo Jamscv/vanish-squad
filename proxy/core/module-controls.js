@@ -10,9 +10,23 @@ const controls = Object.freeze({
   fullbright: { kind: 'switch', flag: '_fbEnabled', command: 'fullbright', settings: [] },
   automine: { kind: 'switch', flag: '_amEnabled', command: 'automine', toggleArgs: true, settings: [
     typeMap('automine', '_amTypes'),
-    number('minVein', '_amMinVein', 1, 64)
+    number('radius', '_amRadius', 8, 128, 4),
+    number('minVein', '_amMinVein', 1, 64),
+    number('walkSpeed', '_amWalkSpeed', 0.12, 0.6, 0.04),
+    number('distance', '_amMiningDistance', 2.5, 5, 0.1),
+    number('minHealth', '_amMinHealth', 1, 20),
+    { id: 'autoEat', flag: '_amAutoEat', type: 'boolean' },
+    { id: 'autoCollect', flag: '_amAutoCollect', type: 'boolean' }
   ] },
-  lifeboatmode: { kind: 'switch', flag: '_lifeboatModeEnabled', command: 'lifeboatmode', toggleArgs: true, settings: [] },
+  tpmine: { kind: 'switch', flag: '_tpmineEnabled', command: 'tpmine', toggleArgs: true, settings: [
+    number('radius', '_tpmineRadius', 8, 128, 4),
+    number('hop', '_tpmineTpHop', 1, 6, 0.5),
+    number('minVein', '_tpmineMinVein', 1, 64),
+    number('distance', '_tpmineMiningDistance', 2.5, 5, 0.1),
+    number('minHealth', '_tpmineMinHealth', 1, 20),
+    { id: 'autoCollect', flag: '_tpmineAutoCollect', type: 'boolean' }
+  ] },
+  lifeboatmode: { kind: 'service', command: 'lifeboatmode', actions: [{ id: 'diagnose', label: 'Diagnose relay', fields: [] }] },
   arraylist: { kind: 'switch', flag: '_arraylistEnabled', command: 'arraylist', toggleArgs: true, settings: [] },
   nofall: { kind: 'switch', flag: '_nofallEnabled', command: 'nofall', toggleArgs: true, settings: [] },
   radar: { kind: 'switch', flag: '_radarEnabled', command: 'radar', settings: [] },
