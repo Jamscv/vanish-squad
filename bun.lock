@@ -6,6 +6,7 @@
       "name": "react-example",
       "dependencies": {
         "@google/genai": "^3.6.1",
+        "@jsprismarine/nethernet": "0.28.0",
         "@tailwindcss/vite": "^4.3.3",
         "@types/three": "^0.187.0",
         "@vitejs/plugin-react": "^6.1.1",
@@ -213,7 +214,21 @@
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
+    "@jsprismarine/binaryutils": ["@jsprismarine/binaryutils@0.28.0", "", { "dependencies": { "@jsprismarine/errors": "0.28.0" } }, "sha512-oxHj8jo6dcTIzT1PGQTT5xX+vKupvsIUuKrL8d409ApUETx39lseFYzx+gEiq5aYUpTDnRZwNReogxg6h3uZtg=="],
+
+    "@jsprismarine/color-parser": ["@jsprismarine/color-parser@0.28.0", "", {}, "sha512-PaNw7eD18Ig+NL62uWgEHm2KADmT5PtI4o1bQxWkGQGwmfgFX0b3/NBTZl95L1f0Tfltj94S7CUWsmirgIVmkQ=="],
+
+    "@jsprismarine/errors": ["@jsprismarine/errors@0.28.0", "", {}, "sha512-hfRAXPZx4op6NkCGJ0LVAJSw554V4AlseAr4WuLcwZ+KauYmcLl7YU58/8plZRyRV8vbPD9QRVQmqyLGeTh/AQ=="],
+
     "@jsprismarine/jsbinaryutils": ["@jsprismarine/jsbinaryutils@2.1.4", "", {}, "sha512-LFMbAJsHEiq5UJwPzrHYZbCkZ/LZEhV76SYXPDjcQLosqVwcf0yyyr+ICxT4j/d4xPH7vDSvWCqOuFRsSv9wYw=="],
+
+    "@jsprismarine/logger": ["@jsprismarine/logger@0.28.0", "", { "dependencies": { "@jsprismarine/color-parser": "0.28.0", "@jsprismarine/errors": "0.28.0" } }, "sha512-svsmvi/nYymcLgw88hhButaj+RER3au0dW9IaNFuBLtOu00ma6nYXo9vkKvYf54HsP3mk7pdgRPlF0tEALnLxA=="],
+
+    "@jsprismarine/native-library": ["@jsprismarine/native-library@0.28.0", "", { "dependencies": { "@jsprismarine/errors": "0.28.0" } }, "sha512-cTy6nDn4PjKHdN+TqqjU7e0F8zwOK+IVKaCBDs7Zf3mIcjLBzhaX0HhsCUGiD16M/PjOnavErHJ6Hre+oipJ/w=="],
+
+    "@jsprismarine/native-network": ["@jsprismarine/native-network@0.28.0", "", { "dependencies": { "@jsprismarine/errors": "0.28.0", "@jsprismarine/native-library": "0.28.0" }, "hasInstallScript": true }, "sha512-VETqIIWqwgaXLyD48Du/uXz6oMvG2tyJbUksiWBYQnhysjAIBxtxTQ/MvWeX9kFbHB+6UFM5Rxuss8Wmj5xVeA=="],
+
+    "@jsprismarine/nethernet": ["@jsprismarine/nethernet@0.28.0", "", { "dependencies": { "@jsprismarine/binaryutils": "0.28.0", "@jsprismarine/errors": "0.28.0", "@jsprismarine/logger": "0.28.0", "@jsprismarine/native-network": "0.28.0", "jose": "6.2.19" } }, "sha512-t3obVXZXkpgNfmIkIA5+fhfFrw7pdpj3tBU9HA4n17QhXw5HSVBekGJYqVwr8r1GvMsVVhczVmKnDpn1n1XR4A=="],
 
     "@leichtgewicht/ip-codec": ["@leichtgewicht/ip-codec@2.0.5", "", {}, "sha512-Vo+PSpZG2/fmgmiNzYK9qWRh8h/CHrwD0mo1h1DzL4yzHNSfWYujGTYsWGreD000gcgmZ7K4Ys6Tx9TxtsKdDw=="],
 
@@ -830,6 +845,8 @@
     "isobject": ["isobject@3.0.1", "", {}, "sha512-WhB9zCku7EGTj/HQQRz5aUQEUeoQZH2bWcltRErOpymJ4boYE6wL9Tbr23krRPSZ+C5zqNSrSw+Cc7sZZ4b7vg=="],
 
     "jiti": ["jiti@2.7.0", "", { "bin": { "jiti": "lib/jiti-cli.mjs" } }, "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ=="],
+
+    "jose": ["jose@6.2.19", "", {}, "sha512-NnThKzdK4dJTUQOBoMB0bF3Xmw4EtbFTo4xzeLaoBwcuOdBVDQcKB3/86DUTWjVMXkZOdaqZVo2OU6DllhS+9Q=="],
 
     "json-bigint": ["json-bigint@1.0.0", "", { "dependencies": { "bignumber.js": "^9.0.0" } }, "sha512-SiPv/8VpZuWbvLSMtTDU8hEfrZWg/mH/nV/b4o0CYbSxu1UIQPLdwKOCIyLQX+VIPO5vrLX3i8qtqFyhdPSUSQ=="],
 

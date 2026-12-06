@@ -60,6 +60,7 @@ import { FormationRadar, type RadarEntity, type Vec3Pos } from './components/For
 import { BotCameraViewport } from './components/BotCameraViewport'
 import { CocoteoRadio } from './components/CocoteoRadio'
 import { ThemeCustomizerDrawer } from './components/ThemeCustomizerDrawer'
+import { VanishProxyPage } from './components/VanishProxyPage'
 
 interface AuthCodeInfo {
   url: string
@@ -283,6 +284,7 @@ export default function App () {
   const [huntMapSize, setHuntMapSize] = useState(1100)
   const [selectedAccount, setSelectedAccount] = useState<string>('bot1')
   const [detail, setDetail] = useState<BotDetail | null>(null)
+  const [appMode, setAppMode] = useState<'launcher' | 'squad' | 'proxy'>('launcher')
   const [activeTab, setActiveTab] = useState<ActiveTab>('squad')
   const [squadSection, setSquadSection] = useState<SquadSection>('overview')
   const [customizerOpen, setCustomizerOpen] = useState(false)
@@ -1760,48 +1762,150 @@ export default function App () {
   const showAllSections = themePrefs.squadLayout === 'all-in-one'
   const showSection = (sec: SquadSection) => showAllSections || squadSection === sec
 
+  if (appMode === 'launcher') {
+    return (
+      <div className="min-h-screen vs-aurora-bg text-zinc-100 flex flex-col items-center justify-center p-6">
+        <div className="w-full max-w-4xl flex flex-col gap-7">
+          <div className="flex flex-col items-center text-center gap-3">
+            <div className="w-12 h-12 rounded-2xl vs-accent-gradient flex items-center justify-center shadow-lg">
+              <Flame className="w-6 h-6 text-white" />
+            </div>
+            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white">
+              Vanish <span className="vs-hero-gradient-text">Suite</span>
+            </h1>
+            <p className="text-sm text-zinc-400 max-w-lg">
+              Elige la plataforma que deseas operar: controlador multi-bot autónomo o proxy relay en vivo para tu propio cliente Minecraft Bedrock.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <button
+              type="button"
+              onClick={() => setAppMode('squad')}
+              className="vs-glass-panel p-6 text-left flex flex-col justify-between gap-5 border border-white/10 hover:border-[var(--vs-accent)] transition-all group"
+            >
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="w-10 h-10 rounded-xl vs-accent-gradient flex items-center justify-center shadow">
+                    <Users className="w-5 h-5 text-white" />
+                  </span>
+                  <span className="text-xs font-mono text-zinc-400 tabular-nums">{bots.length} cuentas</span>
+                </div>
+                <h2 className="font-display text-xl font-bold text-white group-hover:text-[var(--vs-accent)] transition-colors">
+                  Vanish Squad
+                </h2>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Escuadrón de bots guardaespaldas autónomos con formación en U, TP-Mine con anti-asfixia, KillAura Modo Bestia, Radar, Cámara y Stash Finder.
+                </p>
+              </div>
+              <div className="flex items-center justify-between pt-3 border-t border-white/[0.08] text-xs font-semibold text-white">
+                <span>Abrir Vanish Squad</span>
+                <Play className="w-4 h-4 text-[var(--vs-accent)]" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAppMode('proxy')}
+              className="vs-glass-panel p-6 text-left flex flex-col justify-between gap-5 border border-white/10 hover:border-sky-400 transition-all group"
+            >
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center shadow">
+                    <Wifi className="w-5 h-5 text-white" />
+                  </span>
+                  <span className="text-xs font-mono text-sky-300">Relay Bedrock</span>
+                </div>
+                <h2 className="font-display text-xl font-bold text-white group-hover:text-sky-300 transition-colors">
+                  Vanish Proxy
+                </h2>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Proxy relay para jugar desde tu cliente con TP-Mine autónomo, KillAura + Modo Bestia (críticos forzados y blink), Fly corregido y Disabler Lifeboat/SML/SM.
+                </p>
+              </div>
+              <div className="flex items-center justify-between pt-3 border-t border-white/[0.08] text-xs font-semibold text-white">
+                <span>Abrir Vanish Proxy</span>
+                <Play className="w-4 h-4 text-sky-400" />
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="min-h-screen vs-aurora-bg text-zinc-100 flex flex-col">
       {/* Floating Glass Top Navigation Bar (estilo referencia en rojo cristal) */}
       <div className="sticky top-0 z-30 w-full max-w-[1460px] mx-auto px-4 lg:px-6 pt-3">
         <header className="vs-floating-nav px-4 lg:px-5 py-2.5 flex items-center justify-between gap-4">
-          {/* Zona izquierda: Marca */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('squad')}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left group"
-          >
-            <span className="w-7 h-7 rounded-lg vs-accent-gradient flex items-center justify-center shadow-md shrink-0">
-              <Flame className="w-4 h-4 text-white" />
-            </span>
-            <span className="font-display text-base lg:text-[17px] font-bold tracking-tight text-white">
-              {themePrefs.panelTitle.trim() || 'Vanish Squad'}
-            </span>
-          </button>
+          {/* Zona izquierda: Marca + Switcher Squad / Proxy */}
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAppMode('launcher')}
+              className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left group"
+              title="Volver al selector Vanish Squad / Vanish Proxy"
+            >
+              <span className="w-7 h-7 rounded-lg vs-accent-gradient flex items-center justify-center shadow-md shrink-0">
+                <Flame className="w-4 h-4 text-white" />
+              </span>
+              <span className="font-display text-base lg:text-[17px] font-bold tracking-tight text-white">
+                {appMode === 'proxy' ? 'Vanish Proxy' : (themePrefs.panelTitle.trim() || 'Vanish Squad')}
+              </span>
+            </button>
 
-          {/* Zona central: Navegacion limpia en una sola linea */}
-          <nav className="flex items-center gap-1 sm:gap-1.5 text-xs lg:text-[13px] font-medium overflow-x-auto py-0.5">
-            {([
-              ['squad', 'Escuadrón', null],
-              ['findings', `Hallazgos (${findings.length})`, MapPin],
-              ['camera', 'Cámara', Camera],
-              ['players', `Jugadores (${serverPlayers.length})`, null],
-              ['radar', 'Radar', null],
-              ['console', 'Consola', null]
-            ] as const).map(([key, label, Icon]) => {
-              const active = activeTab === key
-              return (
-                <button
-                  key={key}
-                  onClick={() => setActiveTab(key)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap shrink-0 transition-all ${active ? 'bg-white/[0.09] text-white border border-white/[0.12]' : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] border border-transparent'}`}
-                >
-                  {Icon && <Icon className="w-3.5 h-3.5 text-[var(--vs-accent)]" />}
-                  <span>{label}</span>
-                </button>
-              )
-            })}
-          </nav>
+            <div className="inline-flex items-center rounded-lg border border-white/10 bg-black/35 p-0.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setAppMode('squad')}
+                className={`px-2.5 py-1 rounded-md transition-colors whitespace-nowrap ${
+                  appMode === 'squad' ? 'vs-accent-btn text-white' : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Vanish Squad
+              </button>
+              <button
+                type="button"
+                onClick={() => setAppMode('proxy')}
+                className={`px-2.5 py-1 rounded-md transition-colors whitespace-nowrap ${
+                  appMode === 'proxy' ? 'bg-sky-600 text-white' : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Vanish Proxy
+              </button>
+            </div>
+          </div>
+
+          {/* Zona central: Navegacion limpia en una sola linea (solo en Squad) */}
+          {appMode === 'squad' ? (
+            <nav className="flex items-center gap-1 sm:gap-1.5 text-xs lg:text-[13px] font-medium overflow-x-auto py-0.5">
+              {([
+                ['squad', 'Escuadrón', null],
+                ['findings', `Hallazgos (${findings.length})`, MapPin],
+                ['camera', 'Cámara', Camera],
+                ['players', `Jugadores (${serverPlayers.length})`, null],
+                ['radar', 'Radar', null],
+                ['console', 'Consola', null]
+              ] as const).map(([key, label, Icon]) => {
+                const active = activeTab === key
+                return (
+                  <button
+                    key={key}
+                    onClick={() => setActiveTab(key)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg whitespace-nowrap shrink-0 transition-all ${active ? 'bg-white/[0.09] text-white border border-white/[0.12]' : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04] border border-transparent'}`}
+                  >
+                    {Icon && <Icon className="w-3.5 h-3.5 text-[var(--vs-accent)]" />}
+                    <span>{label}</span>
+                  </button>
+                )
+              })}
+            </nav>
+          ) : (
+            <div className="hidden md:flex items-center gap-2 text-xs text-zinc-400">
+              <span>Modo Relay en Vivo · TP-Mine · KillAura Bestia · Fly · Disabler</span>
+            </div>
+          )}
 
           {/* Zona derecha: Personalizar + CTA principal rojo */}
           <div className="flex items-center gap-2 shrink-0">
@@ -1815,28 +1919,33 @@ export default function App () {
               <span className="hidden sm:inline">Personalizar</span>
             </button>
 
-            {readyAuthCount > 0 ? (
-              <button
-                onClick={() => handleStartAll(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg vs-accent-btn text-white text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums"
-              >
-                <Play className="w-3.5 h-3.5" />
-                Conectar listas ({readyAuthCount})
-              </button>
-            ) : (
-              <button
-                onClick={() => handleStartAll(false)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg vs-accent-btn text-white text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums"
-              >
-                <Play className="w-3.5 h-3.5" />
-                Conectar todos ({bots.length})
-              </button>
+            {appMode === 'squad' && (
+              readyAuthCount > 0 ? (
+                <button
+                  onClick={() => handleStartAll(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg vs-accent-btn text-white text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Conectar listas ({readyAuthCount})
+                </button>
+              ) : (
+                <button
+                  onClick={() => handleStartAll(false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg vs-accent-btn text-white text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Conectar todos ({bots.length})
+                </button>
+              )
             )}
           </div>
         </header>
       </div>
 
-      {/* Contenedor principal */}
+      {appMode === 'proxy' ? (
+        <VanishProxyPage />
+      ) : (
+      /* Contenedor principal de Vanish Squad */
       <div className={`flex-1 w-full max-w-[1460px] mx-auto px-4 lg:px-6 py-5 flex flex-col lg:flex-row ${densityGap}`}>
         {/* Sidebar de cuentas y conexion (personalizable) */}
         {themePrefs.showSidebar && (
@@ -4215,6 +4324,7 @@ export default function App () {
           )}
         </main>
       </div>
+      )}
 
       {themePrefs.showRadio && <CocoteoRadio />}
 

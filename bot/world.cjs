@@ -116,10 +116,23 @@ function createWorld (version) {
   const airStateIds = new Set()
   const overlayBlocks = new Map()
   const blockEntities = new Map()
+  const runtimeNameById = new Map()
   let customAirDetected = false
   let decodedSubchunks = 0
   let lastDecodeError = null
   let lastScanStats = { columns: 0, sections: 0, matches: 0 }
+
+  function ingestRuntimeBlockName (rid, rawName) {
+    if (rid == null || !rawName) return
+    const numRid = Number(rid)
+    if (!Number.isFinite(numRid)) return
+    const clean = String(rawName).toLowerCase().replace(/^minecraft:/, '').trim()
+    if (!clean || clean.startsWith('custom_block_')) return
+    runtimeNameById.set(numRid, clean)
+    if (clean === 'air' || clean === 'cave_air' || clean === 'void_air') {
+      airStateIds.add(numRid)
+    }
+  }
 
   function initRegistry () {
     if (!prismarineRegistry || !bedrock118Chunk || !Vec3) return
@@ -176,6 +189,7 @@ function createWorld (version) {
 
   function onStartGame (packet) {
     if (!packet || !registry) return
+    runtimeNameById.clear()
     hashedBlockIds = packet.block_network_ids_are_hashes != null ? !!packet.block_network_ids_are_hashes : null
     try {
       if (typeof registry.handleStartGame === 'function') {
@@ -186,10 +200,57 @@ function createWorld (version) {
         defaultAirStateId = registry.blocksByName.air.defaultState
         airStateIds.add(defaultAirStateId)
       }
+      if (Array.isArray(packet.block_properties)) {
+        for (let i = 0; i < packet.block_properties.length; i++) {
+          if (packet.block_properties[i]?.name) ingestRuntimeBlockName(i, packet.block_properties[i].name)
+        }
+      }
+      if (Array.isArray(packet.itemstates)) {
+        for (const it of packet.itemstates) {
+          if (it) ingestRuntimeBlockName(it.runtime_id ?? it.id, it.name || it.name_string)
+        }
+      }
       Block = prismarineBlock(registry)
       ChunkColumn = bedrock118Chunk(registry)
     } catch (e) { /* mantener fallback */ }
     setDimension(packet.dimension || 0)
+  }
+
+  function onItemRegistry (packet) {
+    const states = packet?.itemstates
+    if (!Array.isArray(states) || disabled) return 0
+    let added = 0
+    for (const it of states) {
+      if (!it) continue
+      const rid = it.runtime_id ?? it.id
+      const name = it.name || it.name_string
+      if (rid != null && name) {
+        ingestRuntimeBlockName(rid, name)
+        added++
+      }
+    }
+    return added
+  }
+
+  function onCreativeContent (packet) {
+    const items = packet?.items
+    if (!Array.isArray(items) || disabled) return 0
+    let added = 0
+    for (const entry of items) {
+      const item = entry?.item || entry
+      if (!item) continue
+      const rid = Number(item.block_runtime_id)
+      if (!Number.isFinite(rid) || rid === 0) continue
+      let name = typeof item.name === 'string' ? item.name : null
+      if (!name && registry && registry.blockStates && registry.blockStates[rid]) {
+        name = registry.blockStates[rid].name
+      }
+      if (name) {
+        ingestRuntimeBlockName(rid, name)
+        added++
+      }
+    }
+    return added
   }
 
   function setDimension (dim) {
@@ -439,10 +500,11 @@ function createWorld (version) {
     }
 
     const mapped = (info && info.stateId != null) ? info.stateId : rt
-    const isAir = airStateIds.has(mapped) || airStateIds.has(rt) || (defaultAirStateId != null && mapped === defaultAirStateId)
+    const sessionName = runtimeNameById.get(Number(rt)) || runtimeNameById.get(Number(mapped)) || null
+    const isAir = airStateIds.has(mapped) || airStateIds.has(rt) || (defaultAirStateId != null && mapped === defaultAirStateId) || sessionName === 'air' || sessionName === 'cave_air' || sessionName === 'void_air'
     const rawName = isAir
       ? 'air'
-      : (info && info.name ? String(info.name).toLowerCase().replace(/^minecraft:/, '') : ('custom_block_' + mapped))
+      : (sessionName || (info && info.name ? String(info.name).toLowerCase().replace(/^minecraft:/, '') : ('custom_block_' + mapped)))
     const solid = (rawName === 'air' || rawName === 'cave_air' || rawName === 'void_air') ? false : isBlockNameSolid(rawName)
 
     overlayBlocks.set(bx + ',' + by + ',' + bz, { stateId: mapped, name: rawName, solid, ts: Date.now() })
@@ -608,6 +670,7 @@ function createWorld (version) {
 
   // Calibra el ID de runtime de "aire" en el servidor actual (incluyendo servidores con custom blocks como LifeBoat)
   // y exige confirmar al menos un bloque distinto (suelo) debajo antes de activar fisica.
+  // NUNCA marca un bloque solido conocido (stone, deepslate, dirt, gravel, etc.) como aire aunque el bot aparezca enterrado.
   function verifyAt (feetPos) {
     if (!feetPos || disabled || !ChunkColumn) return false
     if (!hasColumnAt(feetPos.x, feetPos.z)) return false
@@ -616,7 +679,41 @@ function createWorld (version) {
     const feetSid = getStateIdAt(feetPos.x, feetPos.y + 0.15, feetPos.z)
     if (headSid == null || feetSid == null) return false
 
+    const headBlock = getBlockAt(feetPos.x, feetPos.y + 1.2, feetPos.z)
+    const feetBlock = getBlockAt(feetPos.x, feetPos.y + 0.15, feetPos.z)
+    const isKnownSolidBlock = (b) => {
+      if (!b || !b.name) return false
+      const n = String(b.name).toLowerCase().replace(/^minecraft:/, '')
+      if (!n || n === 'unknown' || n.startsWith('custom_block_')) return false
+      return isBlockNameSolid(n)
+    }
+    const isVanillaAirBlock = (b, sid) => {
+      if (defaultAirStateId != null && sid === defaultAirStateId) return true
+      if (!b || !b.name) return false
+      const n = String(b.name).toLowerCase().replace(/^minecraft:/, '')
+      return n === 'air' || n === 'cave_air' || n === 'void_air'
+    }
+
+    // Si los bloques donde esta el bot son solidos estandar conocidos (ej. stone, deepslate, sand, gravel),
+    // calibrar aire con defaultAirStateId sin contaminar airStateIds con piedra!
+    if (isKnownSolidBlock(headBlock) || isKnownSolidBlock(feetBlock)) {
+      if (decodedSubchunks > 0 && defaultAirStateId != null) {
+        airStateIds.add(defaultAirStateId)
+        verified = true
+        return true
+      }
+      if (airStateIds.size > 0 && decodedSubchunks > 0) {
+        verified = true
+        return true
+      }
+    }
+
     if (headSid === feetSid) {
+      if (isVanillaAirBlock(headBlock, headSid) && decodedSubchunks > 0) {
+        airStateIds.add(headSid)
+        verified = true
+        return true
+      }
       let foundSolidBelow = false
       for (let dy = 0.5; dy <= 16.0; dy += 0.5) {
         const belowSid = getStateIdAt(feetPos.x, feetPos.y - dy, feetPos.z)
@@ -634,17 +731,7 @@ function createWorld (version) {
           }
         }
       }
-      if (!foundSolidBelow) {
-        const headBlock = getBlockAt(feetPos.x, feetPos.y + 1.2, feetPos.z)
-        const isVanillaAir = (defaultAirStateId != null && headSid === defaultAirStateId) ||
-          (headBlock && String(headBlock.name || '').replace(/^minecraft:/, '') === 'air')
-        if (isVanillaAir && decodedSubchunks > 0) {
-          airStateIds.add(headSid)
-          verified = true
-          return true
-        }
-        return false
-      }
+      if (!foundSolidBelow) return false
 
       if (!airStateIds.has(headSid)) {
         airStateIds.add(headSid)
@@ -655,7 +742,6 @@ function createWorld (version) {
     }
 
     // Fallback si pies estan dentro de una losa/alfombra y cabeza en aire estandar
-    const headBlock = getBlockAt(feetPos.x, feetPos.y + 1.2, feetPos.z)
     if (headBlock && !isBlockNameSolid(headBlock.name)) {
       let foundSolidBelow = false
       for (let dy = 0.2; dy <= 16.0; dy += 0.5) {
@@ -670,14 +756,6 @@ function createWorld (version) {
         verified = true
         return true
       }
-    }
-
-    // Fallback si el bot aparece ya atrapado dentro de bloques solidos en servidores con registro estandar (BDS/Paradox)
-    if (decodedSubchunks > 0 && defaultAirStateId != null && headBlock && headBlock.name &&
-        !String(headBlock.name).startsWith('custom_block_') && isBlockNameSolid(headBlock.name)) {
-      airStateIds.add(defaultAirStateId)
-      verified = true
-      return true
     }
 
     return false
@@ -939,7 +1017,9 @@ function createWorld (version) {
       return { x: fx, y: fy, z: fz, stateId: sid, name: 'air', solid: false }
     }
     const b = getBlockAt(fx, fy, fz)
-    const name = b && b.name ? String(b.name).toLowerCase().replace(/^minecraft:/, '') : 'unknown'
+    const sessionName = runtimeNameById.get(Number(sid))
+    let name = b && b.name ? String(b.name).toLowerCase().replace(/^minecraft:/, '') : 'unknown'
+    if (sessionName && (name === 'unknown' || name.startsWith('custom_block_'))) name = sessionName
     return {
       x: fx,
       y: fy,
@@ -982,7 +1062,7 @@ function createWorld (version) {
             const ty = fy + dy
             const tz = fz + dz + 0.5
             const reach = Math.hypot((fx + 0.5) - tx, (fy + 0.5) - (ty + 1.4), (fz + 0.5) - tz)
-            if (reach > 4.1) continue
+            if (reach > 4.2) continue
             if (!isPassableColumn(tx, ty, tz)) continue
             if (hasFloorBelow(tx, ty, tz) !== true) continue
             if (isHazardAt(tx, ty, tz) || isHazardAround(fx + dx, ty, fz + dz)) continue
@@ -994,6 +1074,35 @@ function createWorld (version) {
       if (candidates.length > 0) break
     }
     candidates.sort((a, b) => a.dFrom - b.dFrom)
+    return candidates[0] || null
+  }
+
+  function findNearestOpenPocket (originPos, maxRadius = 4) {
+    if (!verified || disabled || !originPos) return null
+    const fx = Math.floor(originPos.x)
+    const fy = Math.floor(originPos.y)
+    const fz = Math.floor(originPos.z)
+    const candidates = []
+    for (let r = 0; r <= maxRadius; r++) {
+      for (let dx = -r; dx <= r; dx++) {
+        for (let dz = -r; dz <= r; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue
+          for (const dy of [0, 1, -1, 2, -2, 3]) {
+            const tx = fx + dx + 0.5
+            const ty = fy + dy
+            const tz = fz + dz + 0.5
+            if (ty <= minY + 1) continue
+            if (!isPassableColumn(tx, ty, tz)) continue
+            if (hasSafeGroundWithin(tx, ty, tz, 2.2) !== true) continue
+            if (isHazardAt(tx, ty, tz) || isHazardAround(fx + dx, ty, fz + dz)) continue
+            const dist = Math.hypot(tx - originPos.x, (ty - originPos.y) * 1.25, tz - originPos.z)
+            candidates.push({ x: tx, y: ty, z: tz, dist })
+          }
+        }
+      }
+      if (candidates.length > 0 && r >= 2) break
+    }
+    candidates.sort((a, b) => a.dist - b.dist)
     return candidates[0] || null
   }
 
@@ -1033,8 +1142,12 @@ function createWorld (version) {
             const entry = pal[pi]
             if (!entry) continue
             let rawName = entry.name
-            if ((!rawName || String(rawName).startsWith('custom_block_')) && entry.stateId != null && registry && registry.blockStates && registry.blockStates[entry.stateId]) {
-              rawName = registry.blockStates[entry.stateId].name
+            if ((!rawName || String(rawName).startsWith('custom_block_')) && entry.stateId != null) {
+              const sName = runtimeNameById.get(Number(entry.stateId))
+              if (sName) rawName = sName
+              else if (registry && registry.blockStates && registry.blockStates[entry.stateId]) {
+                rawName = registry.blockStates[entry.stateId].name
+              }
             }
             if (!rawName) continue
             const bn = String(rawName).toLowerCase().replace(/^minecraft:/, '')
@@ -1110,6 +1223,130 @@ function createWorld (version) {
     lastScanStats = { columns: scannedCols, sections: scannedSections, matches: safeMatches.length }
     safeMatches.sort((a, b) => a.priorityScore - b.priorityScore)
     return safeMatches.slice(0, limit)
+  }
+
+  function isHazardInPath (start, end) {
+    if (!verified || disabled || !start || !end) return false
+    const dx = end.x - start.x
+    const dy = end.y - start.y
+    const dz = end.z - start.z
+    const steps = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz))) * 2
+    for (let i = 0; i <= steps; i++) {
+      const r = steps === 0 ? 0 : i / steps
+      const px = Math.floor(start.x + dx * r)
+      const py = Math.floor(start.y + dy * r)
+      const pz = Math.floor(start.z + dz * r)
+      for (let xOff = -1; xOff <= 1; xOff++) {
+        for (let yOff = -1; yOff <= 1; yOff++) {
+          for (let zOff = -1; zOff <= 1; zOff++) {
+            const info = getBlockInfo(px + xOff, py + yOff, pz + zOff)
+            if (info && isHazardBlockName(info.name)) return true
+          }
+        }
+      }
+    }
+    return false
+  }
+
+  // Paradox AutoMine-style 3D connected vein clustering (largest safe vein, tie-broken by nearest)
+  function findBestVein (originPos, oreList, maxRadius = 48, excludeKeys = null, minVeinSize = 1) {
+    if (!originPos || !ChunkColumn || disabled) return null
+    const candidates = findNearestOres(originPos, oreList, maxRadius, excludeKeys, 120)
+    if (!candidates.length) return null
+
+    const byKey = new Map()
+    for (const c of candidates) byKey.set(c.key, c)
+    const patterns = expandOrePatterns(oreList)
+    const visited = new Set()
+    const veins = []
+    const MAX_VEIN_SCANS = 100
+
+    for (const seed of candidates) {
+      if (veins.length >= MAX_VEIN_SCANS) break
+      if (seed.y <= -62) continue
+      if (visited.has(seed.key)) continue
+
+      const vein = []
+      const queue = [seed]
+      visited.add(seed.key)
+
+      while (queue.length && vein.length < 32) {
+        const cur = queue.shift()
+        vein.push(cur)
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dz = -1; dz <= 1; dz++) {
+              if (dx === 0 && dy === 0 && dz === 0) continue
+              const nx = cur.x + dx
+              const ny = cur.y + dy
+              const nz = cur.z + dz
+              const nKey = nx + ',' + ny + ',' + nz
+              if (visited.has(nKey)) continue
+              if (excludeKeys && excludeKeys.has(nKey)) continue
+              let neighbor = byKey.get(nKey)
+              if (!neighbor) {
+                const info = getBlockInfo(nx, ny, nz)
+                if (!info || !info.solid || !patterns.has(info.name)) continue
+                neighbor = {
+                  key: nKey,
+                  x: nx,
+                  y: ny,
+                  z: nz,
+                  name: info.name,
+                  stateId: info.stateId || 0,
+                  dist: Math.hypot((nx + 0.5) - originPos.x, (ny + 0.5) - originPos.y, (nz + 0.5) - originPos.z),
+                  standPos: findSafeStandPosNearBlock(nx, ny, nz, originPos)
+                }
+              }
+              visited.add(nKey)
+              queue.push(neighbor)
+            }
+          }
+        }
+      }
+      veins.push(vein)
+    }
+
+    let bestVein = null
+    let bestOre = null
+    let bestSize = -1
+    let bestDist = Infinity
+
+    for (const vein of veins) {
+      if (vein.length < Math.max(1, minVeinSize)) continue
+      let closestSafe = null
+      let closestSafeDist = Infinity
+      let veinClosestDist = Infinity
+
+      for (const ore of vein) {
+        if (isHazardAround(ore.x, ore.y, ore.z)) continue
+        const stand = ore.standPos || { x: ore.x + 0.5, y: ore.y + 1, z: ore.z + 0.5 }
+        if (isHazardAt(stand.x, stand.y, stand.z) || isHazardAt(stand.x, stand.y + 1, stand.z)) continue
+        if (isHazardInPath(originPos, stand)) continue
+        const d = ore.dist != null ? ore.dist : Math.hypot((ore.x + 0.5) - originPos.x, (ore.y + 0.5) - originPos.y, (ore.z + 0.5) - originPos.z)
+        if (d < veinClosestDist) veinClosestDist = d
+        if (d < closestSafeDist) {
+          closestSafeDist = d
+          closestSafe = ore
+        }
+      }
+
+      if (!closestSafe) continue
+      const isRare = closestSafe.name.includes('diamond') || closestSafe.name.includes('ancient_debris') || closestSafe.name.includes('emerald')
+      const effectiveSize = vein.length + (isRare ? 2 : 0)
+      if (effectiveSize > bestSize || (effectiveSize === bestSize && veinClosestDist < bestDist)) {
+        bestSize = effectiveSize
+        bestDist = veinClosestDist
+        bestOre = closestSafe
+        bestVein = vein
+      }
+    }
+
+    if (!bestVein || !bestOre) return null
+    const ordered = bestVein.filter(b => b.key !== bestOre.key)
+    ordered.sort((a, b) => (a.dist || 0) - (b.dist || 0))
+    ordered.unshift(bestOre)
+    return { vein: ordered, firstOre: bestOre, veinSize: bestVein.length }
   }
 
   const STASH_STORAGE_BLOCKS = new Set([
@@ -1445,6 +1682,8 @@ function createWorld (version) {
     get lastScanStats () { return lastScanStats },
     get lastDecodeError () { return lastDecodeError },
     onStartGame,
+    onItemRegistry,
+    onCreativeContent,
     setDimension,
     resetVerification,
     clear,
@@ -1468,7 +1707,10 @@ function createWorld (version) {
     findSafeSurfaceY,
     findTopSurfaceY,
     findSafeStandPosNearBlock,
+    findNearestOpenPocket,
     findNearestOres,
+    findBestVein,
+    isHazardInPath,
     findStashesInLoadedChunks,
     getPaletteSummary,
     getVoxelSnapshot,

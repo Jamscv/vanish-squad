@@ -1,0 +1,555 @@
+'use strict'
+
+const fs = require('fs')
+const path = require('path')
+const { Relay } = require('bedrock-protocol')
+const { Authflow, Titles } = require('prismarine-auth')
+const { Config } = require('./core/config')
+const { createLogger } = require('./core/logger')
+const { loadModules, ensurePlayerModules, getLoadedModules } = require('./modules/loader')
+const { executeCommand } = require('./modules/chat-commands')
+const { activeModuleNames } = require('./modules/arraylist')
+const { EYE_HEIGHT, bindAuthPipeline } = require('./core/auth-pipeline.cjs')
+
+const DATA_DIR = path.resolve(__dirname, '..', '.bot-data')
+const PROXY_CONFIG_FILE = path.join(DATA_DIR, 'proxy-config.json')
+const PROXY_AUTH_DIR = path.join(DATA_DIR, 'proxy-auth')
+
+function ensureDirs () {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true })
+  if (!fs.existsSync(PROXY_AUTH_DIR)) fs.mkdirSync(PROXY_AUTH_DIR, { recursive: true })
+}
+
+function createVanishProxyManager () {
+  ensureDirs()
+  const config = new Config(PROXY_CONFIG_FILE)
+  // Force sensible Bedrock defaults for embedded UI
+  if (!config.data.proxy.version) config.data.proxy.version = '1.26.30'
+  if (!config.data.proxy.motd) config.data.proxy.motd = '§1§lVanish Proxy'
+  if (!config.data.proxy.levelName) config.data.proxy.levelName = '§4§lVanish §8| §fProxy'
+  config.data.features = { ...(config.data.features || {}), enableModules: true, enablePackInjection: false }
+  config.save()
+
+  const logger = createLogger('Vanish Proxy')
+  let relay = null
+  let nethernetTransport = null
+  let nethernetActive = false
+  let nethernetError = null
+  let status = 'stopped' // stopped | starting | running | error
+  let lastError = null
+  let msaCode = null
+  let startedAt = 0
+  let xboxLinking = false
+  let linkedGamertag = null
+  const connectedPlayers = new Map() // key -> RelayPlayer
+  const logs = []
+
+  function hasXboxCache () {
+    try {
+      const files = fs.readdirSync(PROXY_AUTH_DIR)
+      return files.some(f => f.endsWith('_bed-cache.json') || f.endsWith('_live-cache.json') || f.endsWith('_xbl-cache.json'))
+    } catch (_) {
+      return false
+    }
+  }
+
+  function addLog (level, text) {
+    const entry = {
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      ts: new Date().toLocaleTimeString('es-MX', { hour12: false }),
+      level,
+      text: String(text || '')
+    }
+    logs.push(entry)
+    if (logs.length > 250) logs.splice(0, logs.length - 250)
+  }
+
+  function playerKey (player) {
+    return String(player?.connection?.address?.hash || player?.connection?.address || player?.profile?.name || 'player')
+  }
+
+  function serializePlayer (key, p) {
+    const pos = p._proxyServerPos || p._proxyClientPos || null
+    const world = p._proxyWorld
+    const trackedOres = []
+    if (world && pos) {
+      try {
+        const ores = world.findNearestOres(pos, p._tpmineOres || ['all'], Math.min(48, p._tpmineRadius || 48), null, 1)
+        if (Array.isArray(ores) && ores[0]) trackedOres.push(ores[0])
+      } catch (_) {}
+    }
+    const entities = []
+    if (p._proxyEntities && pos) {
+      const myRid = String(p._runtimeId ?? '')
+      for (const [rid, ent] of p._proxyEntities) {
+        if (rid === myRid) continue
+        const dist = Math.hypot(ent.x - pos.x, ent.y - pos.y, ent.z - pos.z)
+        if (dist <= 96) {
+          entities.push({
+            rid,
+            name: ent.name || ent.tipo || 'entity',
+            tipo: ent.tipo || 'player',
+            dist: Number(dist.toFixed(1)),
+            x: Number(ent.x.toFixed(1)),
+            y: Number(ent.y.toFixed(1)),
+            z: Number(ent.z.toFixed(1))
+          })
+        }
+      }
+      entities.sort((a, b) => a.dist - b.dist)
+    }
+
+    return {
+      key,
+      name: p.profile?.name || 'Conectando...',
+      xuid: p.profile?.xuid || '',
+      hasUpstream: !!p.upstream,
+      pos: pos ? { x: Number(pos.x.toFixed(1)), y: Number(pos.y.toFixed(1)), z: Number(pos.z.toFixed(1)) } : null,
+      health: p._proxyHealth ?? 20,
+      hunger: p._proxyHunger ?? 20,
+      worldReady: !!world?.isReady,
+      chunkCount: world ? (world.chunkCount || 0) : 0,
+      oreCount: p._oreTracker?.map ? p._oreTracker.map.size : 0,
+      corrections: p._proxyCorrectionCount || 0,
+      activeModules: activeModuleNames(p),
+      modules: {
+        killaura: !!p._kaEnabled,
+        beastMode: !!p._kaBeastMode,
+        beastOrbit: p._kaBeastOrbit !== false,
+        kaRange: Number(p._kaRange) || 6,
+        beastRange: Number(p._kaBeastRange) || 12,
+        kaCps: Number(p._kaCps) || 12,
+        kaMobs: !!p._kaTargetMobs,
+        kaCrit: p._kaAutoCrit !== false,
+        tpaura: !!p._tpauraEnabled,
+        activeTarget: p._kaActiveTarget || null,
+        tpMine: !!p._tpmineEnabled,
+        tpMineTp: p._tpmineTpEnabled !== false,
+        tpMineHop: Number(p._tpmineTpHop) || 4.0,
+        tpMineRadius: Number(p._tpmineRadius) || 48,
+        tpMineOres: Array.isArray(p._tpmineOres) ? p._tpmineOres : ['all'],
+        tpMineState: p._tpmineState || 'idle',
+        tpMineMinedCount: p._tpmineMinedCount || 0,
+        tpMineLastAction: p._tpmineLastAction || 'Inactivo',
+        tpMineTarget: p._tpmineTarget || null,
+        nearestOre: trackedOres[0] || null,
+        fly: !!p._flyEnabled,
+        flyHSpeed: Number(p._flyHSpeed) || 2.0,
+        flyVSpeed: Number(p._flyVSpeed) || 1.5,
+        flyAntiborder: !!p._flyAntiborder,
+        creativeFly: !!p._cflyEnabled,
+        disabler: !!(p._disablerEnabled || p._lifeboatModeEnabled),
+        disablerMode: p._disablerMode || 'lifeboat',
+        noFall: !!p._nofallEnabled,
+        fullbright: !!p._fbEnabled,
+        arraylist: p._arraylistEnabled !== false,
+        oreEsp: !!p._oeEnabled,
+        storageEsp: !!p._seEnabled,
+        tracers: !!p._tracersEnabled,
+        radar: !!p._radarEnabled,
+        infinitereach: !!p._infinitereachEnabled,
+        aimbot: !!p._aimbotEnabled,
+        noclip: !!p._noclipEnabled,
+        joinMessage: !!p._joinMessageEnabled,
+        clickGuiSneak: !!p._clickGuiSneakTrigger
+      },
+      nearbyEntities: entities.slice(0, 20),
+      excluded: p._proxyExcluded ? Array.from(p._proxyExcluded) : []
+    }
+  }
+
+  function getConfigSummary () {
+    return {
+      proxyHost: config.get('proxy.host', '0.0.0.0'),
+      proxyPort: Number(config.get('proxy.port', 19132)),
+      nethernetUdpPort: Number(config.get('proxy.nethernetUdpPort', 19134)),
+      version: config.get('proxy.version', '1.26.60'),
+      motd: config.get('proxy.motd', '§1§lVanish Proxy'),
+      destHost: config.get('destination.host', 'play.lbsg.net'),
+      destPort: Number(config.get('destination.port', 19132)),
+      offline: !!config.get('destination.offline', false)
+    }
+  }
+
+  function updateConfig (patch = {}) {
+    if (patch.proxyHost != null) config.data.proxy.host = String(patch.proxyHost).trim() || '0.0.0.0'
+    if (patch.proxyPort != null) config.data.proxy.port = Math.max(1024, Math.min(65535, Number(patch.proxyPort) || 19132))
+    if (patch.nethernetUdpPort != null) config.data.proxy.nethernetUdpPort = Math.max(1024, Math.min(65535, Number(patch.nethernetUdpPort) || 19134))
+    if (patch.version != null) config.data.proxy.version = String(patch.version).trim() || '1.26.60'
+    if (patch.motd != null) config.data.proxy.motd = String(patch.motd)
+    if (patch.destHost != null) config.data.destination.host = String(patch.destHost).trim() || 'play.lbsg.net'
+    if (patch.destPort != null) config.data.destination.port = Math.max(1, Math.min(65535, Number(patch.destPort) || 19132))
+    if (patch.offline != null) config.data.destination.offline = !!patch.offline
+    config.save()
+    return getConfigSummary()
+  }
+
+  async function start (override = {}) {
+    if (override && Object.keys(override).length) updateConfig(override)
+    if (relay && (status === 'running' || status === 'starting')) {
+      return getStatus()
+    }
+    ensureDirs()
+    status = 'starting'
+    lastError = null
+    msaCode = null
+    nethernetActive = false
+    nethernetError = null
+
+    const cfg = getConfigSummary()
+    addLog('info', `Iniciando Vanish Proxy en ${cfg.proxyHost}:${cfg.proxyPort} (v${cfg.version}) → ${cfg.destHost}:${cfg.destPort} (${cfg.offline ? 'Offline' : 'Xbox Auth + NetherNet'})`)
+
+    try {
+      require('./core/managed-bedrock').verifyLibrary()
+      relay = new Relay({
+        version: cfg.version,
+        host: cfg.proxyHost,
+        port: cfg.proxyPort,
+        destination: {
+          host: cfg.destHost,
+          port: cfg.destPort,
+          offline: cfg.offline
+        },
+        offline: cfg.offline,
+        maxPlayers: 100,
+        motd: {
+          motd: cfg.motd,
+          levelName: config.get('proxy.levelName', '§4§lVanish §8| §fProxy')
+        },
+        profilesFolder: PROXY_AUTH_DIR,
+        onMsaCode (data, player) {
+          msaCode = {
+            url: data.verification_uri || 'https://www.microsoft.com/link',
+            code: data.user_code || '',
+            createdAt: Date.now()
+          }
+          addLog('auth', `Código Xbox MSA: ${msaCode.code} en ${msaCode.url}`)
+          if (player && player.disconnect) {
+            try {
+              player.disconnect(
+                '§4Vanish Proxy — Login Xbox requerido\n\n' +
+                `§7Abre §f${msaCode.url}\n` +
+                `§7Ingresa código §e${msaCode.code}\n` +
+                '§7Inicia sesión y vuelve a entrar.'
+              )
+            } catch (_) {}
+          }
+        }
+      })
+
+      loadModules(relay, config, logger)
+
+      relay.on('error', (err) => {
+        const msg = err?.message || String(err)
+        lastError = msg
+        addLog('error', `Relay error: ${msg}`)
+      })
+
+      relay.on('connect', (player) => {
+        const key = playerKey(player)
+        connectedPlayers.set(key, player)
+        bindAuthPipeline(player)
+        ensurePlayerModules(player, relay, config, logger)
+        addLog('info', `Cliente conectado al proxy (${key})`)
+
+        player.once('join', () => {
+          msaCode = null
+          addLog('info', `Jugador autenticado en proxy: ${player.profile?.name || key}`)
+        })
+        player.on('close', () => {
+          connectedPlayers.delete(key)
+          addLog('info', `Jugador desconectado: ${player.profile?.name || key}`)
+        })
+      })
+
+      relay.on('join', (player) => {
+        msaCode = null
+        addLog('info', `Upstream listo para ${player.profile?.name || playerKey(player)} → ${cfg.destHost}:${cfg.destPort}`)
+      })
+
+      await relay.listen()
+      addLog('info', `RakNet UDP escuchando en ${cfg.proxyHost}:${cfg.proxyPort}`)
+
+      try {
+        const { startNetherNetRelay } = require('./core/nethernet-relay-transport')
+        nethernetTransport = await startNetherNetRelay(relay, {
+          host: cfg.proxyHost,
+          port: cfg.proxyPort,
+          udpPort: cfg.nethernetUdpPort || 19134,
+          version: cfg.version,
+          identityFile: path.join(DATA_DIR, 'nethernet-identity.pem'),
+          log: (msg) => addLog('info', `[NetherNet] ${msg}`)
+        })
+        nethernetActive = true
+      } catch (nnErr) {
+        nethernetActive = false
+        nethernetError = nnErr?.message || String(nnErr)
+        addLog('error', `[NetherNet] No disponible en este entorno: ${nethernetError}`)
+      }
+
+      status = 'running'
+      addLog('info', `Vanish Proxy activo (RakNet UDP ${cfg.proxyPort}${nethernetActive ? ` + NetherNet TCP ${cfg.proxyPort} / WebRTC UDP ${cfg.nethernetUdpPort}` : ''})`)
+    } catch (err) {
+      status = 'error'
+      lastError = err?.message || String(err)
+      addLog('error', `Error iniciando proxy: ${lastError}`)
+      try { nethernetTransport?.close() } catch (_) {}
+      nethernetTransport = null
+      nethernetActive = false
+      try { if (relay?.raknet) await relay.close() } catch (_) {}
+      relay = null
+    }
+    return getStatus()
+  }
+
+  async function stop () {
+    if (!relay && !nethernetTransport) {
+      status = 'stopped'
+      return getStatus()
+    }
+    addLog('info', 'Deteniendo Vanish Proxy...')
+    for (const p of connectedPlayers.values()) {
+      try { p.disconnect('Vanish Proxy detenido') } catch (_) {}
+    }
+    connectedPlayers.clear()
+    try { nethernetTransport?.close() } catch (_) {}
+    nethernetTransport = null
+    nethernetActive = false
+    try {
+      if (relay) await relay.close()
+    } catch (_) {}
+    relay = null
+    status = 'stopped'
+    msaCode = null
+    addLog('info', 'Vanish Proxy detenido')
+    return getStatus()
+  }
+
+  function resolveTargetPlayer (key) {
+    if (key && connectedPlayers.has(key)) return connectedPlayers.get(key)
+    const first = connectedPlayers.values().next()
+    return first.done ? null : first.value
+  }
+
+  function applyModuleUpdate (playerKeyInput, body = {}) {
+    const p = resolveTargetPlayer(playerKeyInput)
+    if (!p) throw new Error('No hay ningún jugador conectado al Vanish Proxy todavía')
+
+    if (body.kaEnabled != null) p._kaEnabled = !!body.kaEnabled
+    if (body.beastMode != null) {
+      p._kaBeastMode = !!body.beastMode
+      if (p._kaBeastMode) p._kaEnabled = true
+    }
+    if (body.beastOrbit != null) p._kaBeastOrbit = !!body.beastOrbit
+    if (body.kaRange != null) p._kaRange = Math.max(3, Math.min(24, Number(body.kaRange) || 6))
+    if (body.beastRange != null) p._kaBeastRange = Math.max(4, Math.min(28, Number(body.beastRange) || 12))
+    if (body.kaCps != null) p._kaCps = Math.max(1, Math.min(20, Number(body.kaCps) || 12))
+    if (body.kaMobs != null) p._kaTargetMobs = !!body.kaMobs
+    if (body.kaCrit != null) p._kaAutoCrit = !!body.kaCrit
+    if (body.tpaura != null) {
+      p._tpauraEnabled = !!body.tpaura
+      if (p._tpauraEnabled) p._kaEnabled = true
+    }
+
+    if (body.tpMine != null) {
+      p._tpmineEnabled = !!body.tpMine
+      p._amEnabled = !!body.tpMine
+      if (!p._tpmineEnabled) {
+        p._tpmineActiveHijack = false
+        p._tpmineTarget = null
+        p._tpmineBreakJob = null
+        p._tpmineState = 'idle'
+      }
+    }
+    if (body.tpMineTp != null) p._tpmineTpEnabled = !!body.tpMineTp
+    if (body.tpMineHop != null) p._tpmineTpHop = Math.max(2, Math.min(6, Number(body.tpMineHop) || 4))
+    if (body.tpMineRadius != null) p._tpmineRadius = Math.max(16, Math.min(96, Number(body.tpMineRadius) || 48))
+    if (Array.isArray(body.tpMineOres)) {
+      p._tpmineOres = body.tpMineOres.length ? body.tpMineOres.map(String) : ['all']
+      p._tpmineTarget = null
+    }
+
+    if (body.fly != null) {
+      const flyMod = require('./modules/fly')
+      flyMod.setFlyState(p, !!body.fly)
+    }
+    if (body.flyHSpeed != null) {
+      p._flyHSpeed = Math.max(0.2, Math.min(10, Number(body.flyHSpeed) || 2))
+      if (p._flyEnabled) require('./modules/fly').sendFlyAbilities(p, true)
+    }
+    if (body.flyVSpeed != null) {
+      p._flyVSpeed = Math.max(0.2, Math.min(10, Number(body.flyVSpeed) || 1.5))
+      if (p._flyEnabled) require('./modules/fly').sendFlyAbilities(p, true)
+    }
+    if (body.flyAntiborder != null) p._flyAntiborder = !!body.flyAntiborder
+    if (body.creativeFly != null) p._cflyEnabled = !!body.creativeFly
+
+    if (body.disabler != null) {
+      p._disablerEnabled = !!body.disabler
+      p._lifeboatModeEnabled = !!body.disabler
+    }
+    if (body.disablerMode && ['lifeboat', 'sml', 'sm'].includes(String(body.disablerMode).toLowerCase())) {
+      p._disablerMode = String(body.disablerMode).toLowerCase()
+    }
+
+    if (body.noFall != null) p._nofallEnabled = !!body.noFall
+    if (body.fullbright != null) p._fbEnabled = !!body.fullbright
+    if (body.arraylist != null) p._arraylistEnabled = !!body.arraylist
+    if (body.oreEsp != null) p._oeEnabled = !!body.oreEsp
+    if (body.storageEsp != null) p._seEnabled = !!body.storageEsp
+    if (body.tracers != null) p._tracersEnabled = !!body.tracers
+    if (body.radar != null) p._radarEnabled = !!body.radar
+    if (body.infinitereach != null) p._infinitereachEnabled = !!body.infinitereach
+    if (body.aimbot != null) p._aimbotEnabled = !!body.aimbot
+    if (body.noclip != null) p._noclipEnabled = !!body.noclip
+    if (body.joinMessage != null) p._joinMessageEnabled = !!body.joinMessage
+    if (body.clickGuiSneak != null) p._clickGuiSneakTrigger = !!body.clickGuiSneak
+    if (body.openInGameGui) {
+      try { require('./modules/clickgui').openMainMenu(p) } catch (_) {}
+    }
+
+    if (Array.isArray(body.excluded)) {
+      p._proxyExcluded = new Set(body.excluded.map(s => String(s).trim().toLowerCase()).filter(Boolean))
+    }
+
+    addLog('info', `Módulos actualizados para ${p.profile?.name || 'jugador'}`)
+    return serializePlayer(playerKey(p), p)
+  }
+
+  function runCommand (playerKeyInput, rawCmd) {
+    const p = resolveTargetPlayer(playerKeyInput)
+    if (!p) throw new Error('No hay ningún jugador conectado al Vanish Proxy todavía')
+    const clean = String(rawCmd || '').trim().replace(/^\./, '')
+    if (!clean) throw new Error('Comando vacío')
+    const parts = clean.split(/\s+/)
+    const cmd = parts.shift().toLowerCase()
+    const { executeCommand: runLiveCommand } = require('./modules/chat-commands')
+    const ok = runLiveCommand(p, cmd, parts)
+    addLog('info', `Comando ejecutado (.${clean}) → ${ok ? 'OK' : 'No reconocido'}`)
+    return { executed: ok, player: serializePlayer(playerKey(p), p) }
+  }
+
+  async function startXboxLogin (gamertagInput) {
+    ensureDirs()
+    const cleanName = String(gamertagInput || '').trim()
+    if (!cleanName) {
+      throw new Error('Escribe tu Gamertag exacto de Minecraft Bedrock antes de vincular Xbox.')
+    }
+    if (xboxLinking && msaCode) {
+      return getStatus()
+    }
+    xboxLinking = true
+    lastError = null
+    msaCode = null
+    addLog('auth', `Iniciando vinculación Xbox Live para "${cleanName}"...`)
+
+    let resolvedInitial = false
+    return await new Promise((resolve, reject) => {
+      const flow = new Authflow(
+        cleanName,
+        PROXY_AUTH_DIR,
+        {
+          flow: 'live',
+          authTitle: Titles.MinecraftNintendoSwitch,
+          deviceType: 'Nintendo'
+        },
+        (data) => {
+          msaCode = {
+            url: data?.verification_uri || data?.verificationUri || 'https://www.microsoft.com/link',
+            code: data?.user_code || data?.userCode || '',
+            createdAt: Date.now()
+          }
+          addLog('auth', `Código Xbox MSA (${cleanName}): ${msaCode.code} en ${msaCode.url}`)
+          if (!resolvedInitial) {
+            resolvedInitial = true
+            resolve(getStatus())
+          }
+        }
+      )
+
+      flow.getXboxToken().then(() => {
+        xboxLinking = false
+        msaCode = null
+        linkedGamertag = cleanName
+        addLog('info', `Sesión Xbox Live vinculada y guardada para "${cleanName}"`)
+        if (!resolvedInitial) {
+          resolvedInitial = true
+          resolve(getStatus())
+        }
+      }).catch((err) => {
+        xboxLinking = false
+        const msg = err?.message || String(err)
+        lastError = msg
+        addLog('error', `Error Xbox Auth: ${msg}`)
+        if (!resolvedInitial) {
+          resolvedInitial = true
+          reject(err)
+        }
+      })
+
+      setTimeout(() => {
+        if (!resolvedInitial) {
+          resolvedInitial = true
+          resolve(getStatus())
+        }
+      }, 4500)
+    })
+  }
+
+  function clearXboxCache () {
+    try {
+      if (fs.existsSync(PROXY_AUTH_DIR)) {
+        for (const f of fs.readdirSync(PROXY_AUTH_DIR)) {
+          fs.unlinkSync(path.join(PROXY_AUTH_DIR, f))
+        }
+      }
+      linkedGamertag = null
+      msaCode = null
+      xboxLinking = false
+      addLog('info', 'Caché de sesión Xbox del proxy borrada.')
+    } catch (e) {
+      throw new Error('No se pudo borrar la caché Xbox: ' + (e.message || e))
+    }
+    return getStatus()
+  }
+
+  function getStatus () {
+    const players = []
+    for (const [k, p] of connectedPlayers) {
+      players.push(serializePlayer(k, p))
+    }
+    return {
+      ok: true,
+      status,
+      lastError,
+      msaCode,
+      nethernetActive,
+      nethernetError,
+      xboxLinking,
+      xboxLinked: hasXboxCache(),
+      linkedGamertag,
+      uptimeMs: status === 'running' && startedAt ? (Date.now() - startedAt) : 0,
+      config: getConfigSummary(),
+      loadedModules: getLoadedModules().map(m => ({ name: m.name, description: m.description || '', category: m.category || 'General' })),
+      players,
+      logs: logs.slice(-80)
+    }
+  }
+
+  const origStart = start
+  return {
+    getStatus,
+    updateConfig,
+    start: async (override) => {
+      startedAt = Date.now()
+      return origStart(override)
+    },
+    stop,
+    applyModuleUpdate,
+    runCommand,
+    startXboxLogin,
+    clearXboxCache
+  }
+}
+
+module.exports = { createVanishProxyManager }

@@ -17,6 +17,8 @@ const {
   clearStashFindings,
   deleteStashFinding
 } = require('./bot/engine.cjs')
+const { createVanishProxyManager } = require('./proxy/index.cjs')
+const vanishProxy = createVanishProxyManager()
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -1097,6 +1099,77 @@ app.listen(3000, () => console.log('Vanish Squad en http://localhost:3000'))
     res.send(buf)
   } catch (e) {
     res.status(500).json({ ok: false, error: e instanceof Error ? e.message : String(e) })
+  }
+})
+
+// ─── Vanish Proxy API ────────────────────────────────────────────────────────
+app.get('/api/proxy/status', (_req, res) => {
+  res.json(vanishProxy.getStatus())
+})
+
+app.post('/api/proxy/config', (req, res) => {
+  try {
+    const cfg = vanishProxy.updateConfig(req.body || {})
+    res.json({ ok: true, config: cfg, status: vanishProxy.getStatus() })
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e instanceof Error ? e.message : String(e) })
+  }
+})
+
+app.post('/api/proxy/start', async (req, res) => {
+  try {
+    const status = await vanishProxy.start(req.body || {})
+    res.json(status)
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e instanceof Error ? e.message : String(e) })
+  }
+})
+
+app.post('/api/proxy/stop', async (_req, res) => {
+  try {
+    const status = await vanishProxy.stop()
+    res.json(status)
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e instanceof Error ? e.message : String(e) })
+  }
+})
+
+app.post('/api/proxy/module', (req, res) => {
+  try {
+    const body = req.body || {}
+    const player = vanishProxy.applyModuleUpdate(body.playerKey, body)
+    res.json({ ok: true, player, status: vanishProxy.getStatus() })
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e instanceof Error ? e.message : String(e) })
+  }
+})
+
+app.post('/api/proxy/command', (req, res) => {
+  try {
+    const body = req.body || {}
+    const result = vanishProxy.runCommand(body.playerKey, body.command)
+    res.json({ ok: true, ...result, status: vanishProxy.getStatus() })
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e instanceof Error ? e.message : String(e) })
+  }
+})
+
+app.post('/api/proxy/xbox-login', async (req, res) => {
+  try {
+    const gamertag = req.body?.gamertag
+    const status = await vanishProxy.startXboxLogin(gamertag)
+    res.json(status)
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e instanceof Error ? e.message : String(e) })
+  }
+})
+
+app.post('/api/proxy/xbox-logout', (_req, res) => {
+  try {
+    const status = vanishProxy.clearXboxCache()
+    res.json(status)
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e instanceof Error ? e.message : String(e) })
   }
 })
 

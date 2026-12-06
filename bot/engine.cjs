@@ -31,6 +31,19 @@ let defaultItemRegistry = null
 try { defaultItemRegistry = prismarineRegistry('bedrock_' + GAME_VERSION) } catch (e) {}
 
 const EYE_HEIGHT = 1.62
+const AIM_TORSO_DROP = 0.2
+
+function rotToCameraOrientation (pitch, yaw) {
+  const pitchRad = pitch * Math.PI / 180
+  const yawRad = yaw * Math.PI / 180
+  const cosPitch = Math.cos(pitchRad)
+  return {
+    x: -Math.sin(yawRad) * cosPitch,
+    y: -Math.sin(pitchRad),
+    z: Math.cos(yawRad) * cosPitch
+  }
+}
+
 const DATA_DIR = path.join(process.cwd(), '.bot-data')
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true })
 
@@ -596,11 +609,22 @@ function createBot (opts = {}) {
     tpMineBestDist: 9999,
     tpMineEscapingProtectionUntil: 0,
     tpMineTpCooldownUntil: 0,
-    tpMineTpHop: 3.0,
+    tpMineCooldownUntil: 0,
+    tpMineVeinQueue: [],
+    tpGuardUntil: 0,
+    tpGuardOrigin: null,
+    tpGuardDest: null,
+    tpFlyStrippedForBurst: false,
+    tpMineTpHop: 4.5,
     tpMineCorrectionTimes: [],
     tpMineSolidSince: 0,
     tpMinePathBlockedAt: 0,
     tpMineBreakAttempts: new Map(),
+    isSuffocatingNow: false,
+    tpMineLastSetbackAt: 0,
+    tpMineForceDigUntil: 0,
+    tpMineEscapeRetryCooldownUntil: 0,
+    tpMineLastEscapeAt: 0,
     lastCorrectionAt: 0,
     deviceProfile: 'auto',
     deviceInfo: null,
@@ -676,6 +700,7 @@ function createBot (opts = {}) {
     inventoryOpen: false,
     itemNamesById: new Map(),
     serverAuthInventory: true,
+    serverAuthBlockBreaking: true,
     useSplitContainers: false,
     armorStrategy: 0,
     armorFailCount: 0,
@@ -1093,7 +1118,7 @@ function createBot (opts = {}) {
       if (cfg.killauraReachMode != null) companion.killauraReachMode = Math.max(0, Math.min(2, parseInt(cfg.killauraReachMode, 10) || 0))
       if (cfg.killauraReachSpeed != null) companion.killauraReachSpeed = Math.max(1.0, Math.min(3.5, parseFloat(cfg.killauraReachSpeed) || 1.6))
       if (cfg.killauraReachRange != null) companion.killauraReachRange = Math.max(5.0, Math.min(14.0, parseFloat(cfg.killauraReachRange) || 10.5))
-      if (cfg.tpMineTpHop != null) companion.tpMineTpHop = Math.max(2, Math.min(4, Number(cfg.tpMineTpHop) || 3))
+      if (cfg.tpMineTpHop != null) companion.tpMineTpHop = Math.max(2, Math.min(6, Number(cfg.tpMineTpHop) || 4.5))
       if (cfg.flyHorizontalSpeed != null) companion.flyHorizontalSpeed = Math.max(0.2, Math.min(11, Number(cfg.flyHorizontalSpeed) || 1))
       if (cfg.flyVerticalSpeed != null) companion.flyVerticalSpeed = Math.max(0.2, Math.min(5, Number(cfg.flyVerticalSpeed) || 0.5))
       if (cfg.flyGlide != null) companion.flyGlide = Math.max(-0.75, Math.min(0, Number(cfg.flyGlide) || -0.02))
@@ -1280,11 +1305,22 @@ function createBot (opts = {}) {
     companion.tpMinePickupUntil = 0
     companion.tpMinePickupArrivedAt = 0
     companion.tpMineTpCooldownUntil = 0
+    companion.tpMineCooldownUntil = 0
+    companion.tpMineVeinQueue = []
+    companion.tpGuardUntil = 0
+    companion.tpGuardOrigin = null
+    companion.tpGuardDest = null
+    companion.tpFlyStrippedForBurst = false
     companion.tpMineCorrectionTimes = []
     companion.tpMineSolidSince = 0
     companion.tpMineBreakAttempts.clear()
+    companion.isSuffocatingNow = false
+    companion.tpMineLastSetbackAt = 0
+    companion.tpMineForceDigUntil = 0
+    companion.tpMineEscapeRetryCooldownUntil = 0
+    companion.tpMineLastEscapeAt = 0
     companion.lastCorrectionAt = 0
-    companion.beastSpeedBoost = 1.55
+    companion.beastSpeedBoost = 1.75
     companion.beastSafeHorizCap = 2.8
     companion.beastSafeVertCap = 1.35
     companion.beastTargetRid = null
@@ -1472,76 +1508,106 @@ function createBot (opts = {}) {
       const wt = companion.walkTarget
       const nowTick = Date.now()
       const inWaterAtPrev = !!(hasBlocks && world.isWaterAt(prev.x, prev.y + 0.15, prev.z))
+      const tpMineHopLimit = Math.max(2.5, Math.min(companion.disabler ? 6.0 : 4.5, Number(companion.tpMineTpHop) || (companion.disabler ? 5.0 : 3.5)))
+      const prevInSolid = !!(hasBlocks && findSuffocatingBlock(prev, null, true))
+      if (prevInSolid && companion.tpMineState !== 'suffocating' && wt) {
+        wt.tpMineDirect = false
+      }
       if (wt && wt.tpMine && !canUseTpMineDirect(nowTick)) wt.tpMineDirect = false
-      let isDirectTpMine = !!(wt && wt.tpMineDirect && hasBlocks && canUseTpMineDirect(nowTick))
+      const routeInForcedDig = !!(
+        !companion.disabler &&
+        wt && wt.tpMine && !wt.tpMineCentering && !wt.tpMinePickup &&
+        nowTick < (companion.tpMineForceDigUntil || 0) &&
+        hasBlocks && !world.isPassableColumn(prev.x, prev.y, prev.z)
+      )
+      if (wt && wt.tpMine && routeInForcedDig) wt.tpMineDirect = false
+      let isDirectTpMine = !!(wt && wt.tpMineDirect && hasBlocks && canUseTpMineDirect(nowTick) && !(prevInSolid && companion.tpMineState !== 'suffocating'))
+      if (!isDirectTpMine) companion.tpFlyStrippedForBurst = false
       let tpMineSafeStep = null
+      let tpMineBurstTrail = null
       if (isDirectTpMine && wt) {
         const routeDx = wt.x - prev.x
         const routeDy = (wt.y != null ? wt.y : prev.y) - prev.y
         const routeDz = wt.z - prev.z
         const routeDistance = Math.hypot(routeDx, routeDy, routeDz)
-        const hopLimit = Math.max(1.25, Math.min(4, Number(companion.tpMineTpHop) || 3))
-        const hopLength = Math.min(routeDistance, hopLimit)
-        const tEnd = hopLength / Math.max(0.001, routeDistance)
-        const endX = routeDistance <= hopLimit ? wt.x : (prev.x + routeDx * tEnd)
-        const endY = routeDistance <= hopLimit ? (wt.y != null ? wt.y : prev.y) : (prev.y + routeDy * tEnd)
-        const endZ = routeDistance <= hopLimit ? wt.z : (prev.z + routeDz * tEnd)
+        const hopLimit = tpMineHopLimit
+        const burstStepsCap = companion.disabler ? 12 : (wt.tpMineCentering ? 1 : 3)
+        const desiredBurstSpan = Math.min(routeDistance, hopLimit * burstStepsCap)
 
-        const isBlockedLanding = (lx, ly, lz) => {
-          if (!world.isPassableColumn(lx, ly, lz)) return true
-          const bFeet = world.getBlockInfo(lx, ly, lz)
-          const bHead = world.getBlockInfo(lx, ly + 1, lz)
-          if (bFeet && bFeet.solid) return true
-          if (bHead && bHead.solid) return true
-          return false
+        // Estilo Paradox instantFlight: solo bloquear por LAVA o peligros reales, nunca por piedra/bloques solidos
+        const checkSegmentClear = (fromPt, toPt) => {
+          const segDist = Math.hypot(toPt.x - fromPt.x, toPt.y - fromPt.y, toPt.z - fromPt.z)
+          const samples = Math.max(1, Math.ceil(segDist / 0.5))
+          for (let i = 1; i <= samples; i++) {
+            const frac = i / samples
+            const sx = fromPt.x + (toPt.x - fromPt.x) * frac
+            const sy = fromPt.y + (toPt.y - fromPt.y) * frac
+            const sz = fromPt.z + (toPt.z - fromPt.z) * frac
+            if (world.isHazardAt(sx, sy, sz) || world.isHazardAt(sx, sy + 1, sz)) {
+              return { ok: false, reason: 'lava/peligro en ruta' }
+            }
+          }
+          if (world.isHazardAround(Math.floor(toPt.x), Math.floor(toPt.y), Math.floor(toPt.z))) {
+            return { ok: false, reason: 'peligro cerca del aterrizaje' }
+          }
+          return { ok: true, reason: '' }
         }
 
-        const routeSamples = Math.max(1, Math.ceil(hopLength / 0.35))
-        let safeRoute = true
+        const tSingle = Math.min(routeDistance, hopLimit) / Math.max(0.001, routeDistance)
+        const singleEnd = routeDistance <= hopLimit
+          ? { x: wt.x, y: wt.y != null ? wt.y : prev.y, z: wt.z }
+          : {
+              x: prev.x + routeDx * tSingle,
+              y: prev.y + routeDy * tSingle,
+              z: prev.z + routeDz * tSingle
+            }
+
+        let safeRoute = false
         let routeRejectReason = ''
-        for (let i = 1; i <= routeSamples; i++) {
-          const frac = i / routeSamples
-          const sx = prev.x + (endX - prev.x) * frac
-          const sy = prev.y + (endY - prev.y) * frac
-          const sz = prev.z + (endZ - prev.z) * frac
-          if (world.isHazardAt(sx, sy, sz) || world.isHazardAt(sx, sy + 1, sz)) {
-            safeRoute = false
-            routeRejectReason = 'lava/peligro en ruta'
-            break
-          }
-          if (!world.isPassableColumn(sx, sy, sz)) {
-            safeRoute = false
-            routeRejectReason = 'pared solida en ruta'
-            break
-          }
-        }
-        if (safeRoute) {
-          if (world.isHazardAround(Math.floor(endX), Math.floor(endY), Math.floor(endZ))) {
-            safeRoute = false
-            routeRejectReason = 'peligro cerca del aterrizaje'
-          } else if (isBlockedLanding(endX, endY, endZ)) {
-            safeRoute = false
-            routeRejectReason = 'bloque solido en aterrizaje'
+
+        // Paradox instantFlight burst directo hasta el mineral/stand en 1 tick (o varios sub-pasos sin trabarse en roca)
+        if (routeDistance > hopLimit + 0.15) {
+          const tBurst = desiredBurstSpan / Math.max(0.001, routeDistance)
+          const burstEnd = routeDistance <= desiredBurstSpan
+            ? { x: wt.x, y: wt.y != null ? wt.y : prev.y, z: wt.z }
+            : {
+                x: prev.x + routeDx * tBurst,
+                y: prev.y + routeDy * tBurst,
+                z: prev.z + routeDz * tBurst
+              }
+          const burstCheck = checkSegmentClear(prev, burstEnd)
+          if (burstCheck.ok) {
+            safeRoute = true
+            tpMineSafeStep = burstEnd
+            tpMineBurstTrail = { origin: prev, dest: burstEnd, stepSize: hopLimit }
+            companion.tpMinePathBlockedAt = 0
+          } else {
+            routeRejectReason = burstCheck.reason
           }
         }
 
-        if (safeRoute) {
-          tpMineSafeStep = { x: endX, y: endY, z: endZ }
-          companion.tpMinePathBlockedAt = 0
-        } else {
+        if (!safeRoute) {
+          const singleCheck = checkSegmentClear(prev, singleEnd)
+          if (singleCheck.ok) {
+            safeRoute = true
+            tpMineSafeStep = singleEnd
+            companion.tpMinePathBlockedAt = 0
+          } else if (!routeRejectReason) {
+            routeRejectReason = singleCheck.reason
+          }
+        }
+
+        if (!safeRoute) {
+          const hopLength = Math.min(routeDistance, hopLimit)
           const horizontalDistance = Math.hypot(routeDx, routeDz)
           const baseAngle = horizontalDistance > 0.01 ? Math.atan2(routeDz, routeDx) : 0
           const offsets = [0, Math.PI / 6, -Math.PI / 6, Math.PI / 3, -Math.PI / 3, Math.PI / 2, -Math.PI / 2, Math.PI * 2 / 3, -Math.PI * 2 / 3]
           const yOffsets = routeDy > 0.5 ? [1, 0, -1, 2] : (routeDy < -0.5 ? [-1, 0, 1, -2] : [0, 1, -1, 2])
-          const candidateLengths = Math.abs(routeDy) > 0.75
-            ? [hopLength, Math.max(1.1, hopLength * 0.6), 0.95, 0]
-            : [hopLength, Math.max(1.1, hopLength * 0.6), 0.95]
+          const candidateLengths = [hopLength, Math.max(1.1, hopLength * 0.6), 0.95]
           let bestDistance = routeDistance - 0.12
           for (const candidateLength of candidateLengths) {
             for (const dyOff of yOffsets) {
-              if (candidateLength === 0 && dyOff === 0) continue
               for (const offset of offsets) {
-                if (candidateLength === 0 && offset !== 0) continue
                 const angle = baseAngle + offset
                 const candidate = {
                   x: prev.x + Math.cos(angle) * candidateLength,
@@ -1550,24 +1616,8 @@ function createBot (opts = {}) {
                 }
                 const remain = Math.hypot(wt.x - candidate.x, (wt.y ?? prev.y) - candidate.y, wt.z - candidate.z)
                 if (remain >= bestDistance) continue
-                if (world.isHazardAt(candidate.x, candidate.y, candidate.z) ||
-                  world.isHazardAt(candidate.x, candidate.y + 1, candidate.z) ||
-                  world.isHazardAround(Math.floor(candidate.x), Math.floor(candidate.y), Math.floor(candidate.z)) ||
-                  isBlockedLanding(candidate.x, candidate.y, candidate.z)) continue
-                let candidateClear = true
-                const stepLen3D = Math.hypot(candidate.x - prev.x, candidate.y - prev.y, candidate.z - prev.z)
-                const samples = Math.max(1, Math.ceil(stepLen3D / 0.35))
-                for (let i = 1; i <= samples; i++) {
-                  const t = i / samples
-                  const sx = prev.x + (candidate.x - prev.x) * t
-                  const sy = prev.y + (candidate.y - prev.y) * t
-                  const sz = prev.z + (candidate.z - prev.z) * t
-                  if (world.isHazardAt(sx, sy, sz) || world.isHazardAt(sx, sy + 1, sz) || !world.isPassableColumn(sx, sy, sz)) {
-                    candidateClear = false
-                    break
-                  }
-                }
-                if (candidateClear) {
+                const candCheck = checkSegmentClear(prev, candidate)
+                if (candCheck.ok) {
                   bestDistance = remain
                   tpMineSafeStep = candidate
                 }
@@ -1579,12 +1629,13 @@ function createBot (opts = {}) {
             isDirectTpMine = true
             companion.tpMinePathBlockedAt = 0
           } else {
-            // Nunca hacer TP dentro de piedra/bloque solido: mantener pos segura y picar cabeza -> pies
             tpMineSafeStep = { x: prev.x, y: prev.y, z: prev.z }
-            companion.tpMinePathBlockedAt = nowTick
+            if (wt.tpMineOreX != null && wt.tpMineOreY != null && wt.tpMineOreZ != null) {
+              companion.tpMineSkipUntil.set(wt.tpMineOreX + ',' + wt.tpMineOreY + ',' + wt.tpMineOreZ, nowTick + 20000)
+            }
             if (nowTick - (companion.tpMineLastUnsafeLogAt || 0) > 2500) {
               companion.tpMineLastUnsafeLogAt = nowTick
-              addLog('info', 'TP-Mine: Esperando despeje seguro (' + (routeRejectReason || 'bloque') + ')')
+              addLog('info', 'TP-Mine: Saltando ruta por ' + (routeRejectReason || 'lava/peligro'))
             }
           }
         }
@@ -1648,7 +1699,7 @@ function createBot (opts = {}) {
           if (mi.jump && (!hasBlocks || world.isPassableColumn(nx, ny + 0.34, nz))) ny += 0.34
           else if (mi.sneak && (!hasBlocks || world.isPassableColumn(nx, ny - 0.34, nz))) ny -= 0.34
         }
-      } else if (!isTeleportAckTick && wt && wt.x != null) {
+      } else if (!isTeleportAckTick && wt && wt.x != null && !(prevInSolid && companion.tpMineState !== 'suffocating')) {
         let tx = wt.x
         let ty = wt.y != null ? wt.y : prev.y
         let tz = wt.z
@@ -1679,9 +1730,9 @@ function createBot (opts = {}) {
         const minMoveThreshold = isFly ? 0.16 : ((wt.scaffoldHold || wt.tpMineCentering || wt.tpMinePickup) ? 0.04 : 0.25)
         if (wt.sneak) flags.push('sneaking')
 
-      const directMinDist = (wt.tpMineCentering || wt.tpMinePickup) ? 0.05 : 0.18
+      const directMinDist = (wt.tpMineCentering || wt.tpMinePickup) ? 0.05 : 0.14
       if (isDirectTpMine && dist3D > directMinDist) {
-        const hopLimit = Math.max(1.25, Math.min(4, Number(companion.tpMineTpHop) || 3))
+        const hopLimit = tpMineHopLimit
         const hop = Math.min(hopLimit, dist3D)
         if (tpMineSafeStep) {
           nx = tpMineSafeStep.x
@@ -1693,11 +1744,26 @@ function createBot (opts = {}) {
           nz = prev.z + (dz / dist3D) * hop
         }
         if (dist > 0.05) yaw = Math.atan2(-dx, dz) * 180 / Math.PI
+        const tpJumpDist = Math.hypot(nx - prev.x, ny - prev.y, nz - prev.z)
+        if (tpMineBurstTrail && tpJumpDist > hopLimit + 0.15) {
+          runInstantFlightBurst(c, prev, { x: nx, y: ny, z: nz }, yaw, pitch, {
+            stepSize: tpMineBurstTrail.stepSize,
+            onGround: true,
+            includeFinal: false
+          })
+        }
+        if (tpJumpDist > 1.2) {
+          armTpGuard(prev, { x: nx, y: ny, z: nz }, 900)
+        }
+        const remainAfterTp = Math.hypot(tx - nx, ty - ny, tz - nz)
+        if (remainAfterTp < 0.25) {
+          companion.tpFlyStrippedForBurst = false
+        }
         companion.velY = 0
         companion.onGround = true
         companion.stallMs = 0
         moveForward = true
-        sprinting = dist > 0.45 && !isEating && companion.botHunger > 6
+        sprinting = false
       } else if (moveDist > minMoveThreshold) {
           const isTpStep = !!(wt.tpAura && hasBlocks)
           const isMineStep = !!(wt.tpMine && hasBlocks)
@@ -1768,21 +1834,21 @@ function createBot (opts = {}) {
             if (companion.beastMode && (wt.beastOrbit || wt.beastReturn || wt.tpAura || wt.hunt)) {
               const targetSpeed = Number(wt.beastTargetSpeed) || 0
               const targetDist = Number(wt.beastTargetDist) || dist3D
-              const needHighPursuit = targetDist > 5.8 || targetSpeed > 0.16 || !!wt.beastReturn
-              if (!dampened && (nowTick - (companion.lastCorrectionAt || 0)) > 850) {
-                companion.beastSafeHorizCap = Math.min(3.8, (companion.beastSafeHorizCap || 2.8) + 0.04)
-                const capNow = Math.max(1.8, Number(companion.beastSafeHorizCap) || 2.8)
+              const needHighPursuit = targetDist > 5.2 || targetSpeed > 0.14 || !!wt.beastReturn
+              if (!dampened && (nowTick - (companion.lastCorrectionAt || 0)) > 450) {
+                companion.beastSafeHorizCap = Math.min(3.4, Math.max(2.4, (companion.beastSafeHorizCap || 2.8) + 0.04))
+                const capNow = Math.max(1.45, Number(companion.beastSafeHorizCap) || 3.2)
                 if (needHighPursuit) {
-                  const chaseFloor = Math.min(capNow, 2.2 + Math.min(1.2, targetSpeed * 1.6))
-                  companion.beastSpeedBoost = Math.min(capNow, Math.max(chaseFloor, (companion.beastSpeedBoost || 2.45) + 0.12))
+                  const chaseFloor = Math.min(capNow, 2.35 + Math.min(1.05, targetSpeed * 1.5))
+                  companion.beastSpeedBoost = Math.min(capNow, Math.max(chaseFloor, (companion.beastSpeedBoost || 2.1) + 0.14))
                 } else {
-                  const curBoost = Number(companion.beastSpeedBoost || 2.45)
-                  companion.beastSpeedBoost = Math.min(capNow, Math.max(2.1, curBoost + 0.05))
+                  const curBoost = Number(companion.beastSpeedBoost) || 2.0
+                  companion.beastSpeedBoost = curBoost > 2.35 ? Math.max(1.85, curBoost - 0.05) : Math.min(capNow, Math.max(1.75, curBoost + 0.06))
                 }
               }
-              const cap = Math.max(1.8, Number(companion.beastSafeHorizCap) || 2.8)
-              const boosted = Math.max(1.8, Math.min(cap, Number(companion.beastSpeedBoost) || 2.45))
-              speed = dampened ? Math.min(0.85, boosted * 0.85) : boosted
+              const cap = Math.max(1.45, Number(companion.beastSafeHorizCap) || 3.2)
+              const boosted = Math.max(1.45, Math.min(cap, Number(companion.beastSpeedBoost) || 2.1))
+              speed = dampened ? Math.max(1.15, boosted * 0.85) : boosted
             } else {
               const configuredFlySpeed = Math.max(0.2, Math.min(11, Number(companion.flyHorizontalSpeed) || 1.0))
               const flyBase = dampened ? Math.min(0.45, configuredFlySpeed) : configuredFlySpeed
@@ -2122,7 +2188,7 @@ function createBot (opts = {}) {
       const moveDx = nx - prev.x
       const moveDz = nz - prev.z
       const moveLen = Math.hypot(moveDx, moveDz)
-      let moveVec = { x: 0, y: 0 }
+      let moveVec = { x: 0, z: 0 }
       let isSprintingNow = false
       if (!isTeleportAckTick && moveForward && moveLen > 0.01) {
         const yRad = yaw * Math.PI / 180
@@ -2132,7 +2198,7 @@ function createBot (opts = {}) {
         const rz = fx
         const fwdDot = Math.max(-1, Math.min(1, (moveDx * fx + moveDz * fz) / moveLen))
         const rightDot = Math.max(-1, Math.min(1, (moveDx * rx + moveDz * rz) / moveLen))
-        moveVec = { x: -rightDot, y: fwdDot }
+        moveVec = { x: -rightDot, z: fwdDot }
         if (fwdDot > 0.35) flags.push('up')
         else if (fwdDot < -0.35) flags.push('down')
         if (rightDot < -0.35) flags.push('left')
@@ -2155,10 +2221,17 @@ function createBot (opts = {}) {
         companion.startUsingItemTicks -= 1
       }
 
-      const pendingBlockActions = companion.tpMinePendingBlocks.length
+      if (!isTeleportAckTick && companion.tpMinePendingBlocks.length > 8) {
+        const important = companion.tpMinePendingBlocks.filter(a => a && a.action !== 'crack_break' && a.action !== 'continue_break')
+        const tailCracks = companion.tpMinePendingBlocks.filter(a => a && (a.action === 'crack_break' || a.action === 'continue_break')).slice(-2)
+        companion.tpMinePendingBlocks = [...important.slice(-4), ...tailCracks]
+      }
+      const pendingBlockActions = (!isTeleportAckTick && companion.tpMinePendingBlocks.length)
         ? companion.tpMinePendingBlocks.splice(0, 6)
         : undefined
-      if (pendingBlockActions) flags.push('block_action')
+      if (pendingBlockActions) {
+        flags.push('block_action', 'block_breaking_delay_enabled')
+      }
 
       let eyePos = { x: nx, y: ny + EYE_HEIGHT, z: nz }
 
@@ -2231,12 +2304,12 @@ function createBot (opts = {}) {
           input_mode: devP.inputMode || 1,
           play_mode: 0,
           interaction_model: devP.interactionModel != null ? devP.interactionModel : 2,
-          interact_rotation: { x: pitch, y: yaw },
+          interact_rotation: { x: pitch, z: yaw },
           tick: companion.authTick,
           delta: delta,
           block_action: pendingBlockActions,
           analogue_move_vector: moveVec,
-          camera_orientation: { x: 0, y: 0, z: 0 },
+          camera_orientation: rotToCameraOrientation(pitch, yaw),
           raw_move_vector: moveVec
         }
 
@@ -2310,9 +2383,9 @@ function createBot (opts = {}) {
               tick: companion.authTick,
               block_action: undefined,
               input_data: stripEdgeFlags(lastInputPacket.input_data).filter(f => f !== 'jumping' && f !== 'jump_down'),
-              move_vector: { x: 0, y: 0 },
-              analogue_move_vector: { x: 0, y: 0 },
-              raw_move_vector: { x: 0, y: 0 }
+              move_vector: { x: 0, z: 0 },
+              analogue_move_vector: { x: 0, z: 0 },
+              raw_move_vector: { x: 0, z: 0 }
             }
             c.queue('player_auth_input', vanillaNoFallPkt)
             companion.velY = 0
@@ -2347,6 +2420,9 @@ function createBot (opts = {}) {
       if (p.server_authoritative_inventory != null) {
         companion.serverAuthInventory = !!p.server_authoritative_inventory
       }
+      if (p.server_authoritative_block_breaking != null) {
+        companion.serverAuthBlockBreaking = !!p.server_authoritative_block_breaking
+      }
       if (Array.isArray(p.itemstates)) registerItemStates(p.itemstates)
       world.onStartGame(p)
       if (p.player_position && (p.player_position.x !== 0 || p.player_position.y !== 0 || p.player_position.z !== 0)) {
@@ -2363,6 +2439,7 @@ function createBot (opts = {}) {
 
     c.on('item_registry', (p) => {
       if (p && Array.isArray(p.itemstates)) registerItemStates(p.itemstates)
+      world.onItemRegistry(p)
       if (isParadoxHost) {
         setTimeout(() => {
           if (!c._closed && !companion.spawned && client === c) {
@@ -2371,6 +2448,7 @@ function createBot (opts = {}) {
         }, 350)
       }
     })
+    c.on('creative_content', (p) => { world.onCreativeContent(p) })
 
     c.on('level_chunk', (p) => {
       const info = world.onLevelChunk(p)
@@ -2396,53 +2474,74 @@ function createBot (opts = {}) {
       if (!p || !p.position || typeof p.position.x !== 'number') return
       if (p.runtime_entity_id != null && companion.botRuntimeId != null && String(p.runtime_entity_id) !== String(companion.botRuntimeId)) return
       const now = Date.now()
-      companion.feetPos = {
+      const prevFeet = companion.feetPos
+      const srvFeet = {
         x: p.position.x,
         y: p.position.y - EYE_HEIGHT,
         z: p.position.z
       }
+      const corrDist = prevFeet ? Math.hypot(srvFeet.x - prevFeet.x, srvFeet.y - prevFeet.y, srvFeet.z - prevFeet.z) : 0
+      const isMinorBeastCorr = !!(companion.beastMode && corrDist < 1.25)
+      const isTpBurstSetback = isTpSetback(srvFeet)
+
+      companion.feetPos = srvFeet
       companion.velY = (p.delta && typeof p.delta.y === 'number') ? p.delta.y : 0
       companion.onGround = p.on_ground != null ? !!p.on_ground : true
-      companion.lastAuthInputPacket = null
+      if (!isMinorBeastCorr) {
+        companion.lastAuthInputPacket = null
+        companion.skipMoveTicks = 1
+      }
       companion.wasAirDescending = false
       companion.wasSprinting = false
       companion.fallDistance = 0
-      companion.skipMoveTicks = 1
       companion.correctionsCount += 1
       companion.lastCorrectionAt = now
       if (companion.walkTarget && (companion.walkTarget.tpAura || companion.walkTarget.hunt || companion.walkTarget.beastOrbit || companion.walkTarget.beastReturn)) {
         if (companion.beastMode) {
-          companion.beastSafeHorizCap = Math.max(1.8, Number(((companion.beastSafeHorizCap || 2.8) * 0.92).toFixed(2)))
-          companion.beastSpeedBoost = Math.max(1.8, Number((companion.beastSafeHorizCap * 0.95).toFixed(2)))
-          companion.beastSafeVertCap = Math.max(1.1, Number(((companion.beastSafeVertCap || 1.35) * 0.92).toFixed(2)))
-          companion.tpAuraDampenUntil = now + 120
+          if (!isMinorBeastCorr) {
+            companion.beastSafeHorizCap = Math.max(1.55, Number(((companion.beastSafeHorizCap || 3.2) * 0.94).toFixed(2)))
+            companion.beastSpeedBoost = Math.max(1.45, Number((companion.beastSafeHorizCap * 0.92).toFixed(2)))
+            companion.beastSafeVertCap = Math.max(0.85, Number(((companion.beastSafeVertCap || 1.55) * 0.92).toFixed(2)))
+            companion.tpAuraDampenUntil = now + 90
+          }
         } else {
-          companion.tpAuraDampenUntil = now + (companion.disabler ? 300 : 1200)
+          companion.tpAuraDampenUntil = now + (companion.disabler ? 450 : 1800)
           if (companion.walkTarget.fly) {
             companion.flyCorrectionTimes.push(now)
             companion.flyCorrectionTimes = companion.flyCorrectionTimes.filter(t => now - t < 3500)
             const limit = companion.disabler ? 6 : 3
             if (companion.flyCorrectionTimes.length >= limit) {
-              companion.flyCooldownUntil = now + (companion.disabler ? 1500 : 3500)
+              companion.flyCooldownUntil = now + (companion.disabler ? 2200 : 5000)
               companion.flyCorrectionTimes = []
               addLog('info', 'Ajustando vuelo ' + (companion.walkTarget.hunt ? 'de caza' : 'TP-Aura') + ' por anti-cheat')
             }
           }
         }
       }
-      if (companion.walkTarget && companion.walkTarget.tpMineDirect) {
-        companion.tpMineCorrectionTimes.push(now)
-        companion.tpMineCorrectionTimes = companion.tpMineCorrectionTimes.filter(t => now - t < 4000)
-        const curHop = Number(companion.tpMineTpHop) || 3
-        if (curHop > 2.6) {
-          companion.tpMineTpHop = Math.max(2.5, Number((curHop - 0.4).toFixed(2)))
-          companion.tpMineCorrectionTimes = []
-          addLog('info', 'TP-Mine: Ajustando paso TP a ' + companion.tpMineTpHop + 'b/tick')
-        } else if (companion.tpMineCorrectionTimes.length >= 4) {
-          companion.tpMineTpCooldownUntil = now + 3500
-          companion.tpMineCorrectionTimes = []
-          companion.tpMinePathBlockedAt = 0
-          addLog('info', 'TP-Mine: Anti-cheat bloqueo TP; caminando/tunelando 3.5s')
+      if (companion.walkTarget && (companion.walkTarget.tpMineDirect || companion.tpMineState === 'suffocating')) {
+        companion.tpMineLastSetbackAt = now
+        const landedInSolid = !!(world.isReady && findSuffocatingBlock(srvFeet, null, true))
+        if (landedInSolid) {
+          if (companion.tpMineState === 'suffocating') {
+            companion.tpMineEscapeRetryCooldownUntil = now + 2200
+            companion.walkTarget = { x: srvFeet.x, y: srvFeet.y, z: srvFeet.z, tpMine: true, tpMineHold: true }
+          } else {
+            companion.tpMineForceDigUntil = now + 2600
+            companion.walkTarget = { x: srvFeet.x, y: srvFeet.y, z: srvFeet.z, tpMine: true, tpMineHold: true }
+          }
+        }
+        if (companion.walkTarget && companion.walkTarget.tpMineDirect && !(isTpBurstSetback && corrDist < 6)) {
+          companion.tpMineCorrectionTimes.push(now)
+          companion.tpMineCorrectionTimes = companion.tpMineCorrectionTimes.filter(t => now - t < 3500)
+          if (companion.tpMineCorrectionTimes.length >= 3) {
+            companion.tpMineTpCooldownUntil = now + 250
+            if (!companion.disabler) companion.tpMineForceDigUntil = now + 4000
+            if ((companion.tpMineTpHop || 4.5) > 2.55) {
+              companion.tpMineTpHop = Math.max(2.5, Number(((companion.tpMineTpHop || 4.5) - 0.5).toFixed(2)))
+              addLog('info', 'TP-Mine: Ajustando paso TP a ' + companion.tpMineTpHop + 'b/tick')
+            }
+            companion.tpMineCorrectionTimes = []
+          }
         }
       }
       liveBotPositions.set(account, companion.feetPos)
@@ -2627,14 +2726,15 @@ function createBot (opts = {}) {
         const jumpDist = prev ? Math.hypot(feet.x - prev.x, feet.y - prev.y, feet.z - prev.z) : 0
         const isServerTp = !!(p.mode === 'teleport' || p.mode === 2 || p.mode === 'reset')
         const moveTarget = companion.walkTarget
-        const hopLimit = Math.max(2, Math.min(4, Number(companion.tpMineTpHop) || 3))
+        const hopLimit = Math.max(2.5, Math.min(6.0, Number(companion.tpMineTpHop) || 4.5))
         const remainBeforeHop = moveTarget && prev ? Math.hypot(moveTarget.x - prev.x, (moveTarget.y ?? prev.y) - prev.y, moveTarget.z - prev.z) : Infinity
         const remainAfterHop = moveTarget && prev ? Math.hypot(moveTarget.x - feet.x, (moveTarget.y ?? feet.y) - feet.y, moveTarget.z - feet.z) : Infinity
+        const nowMp = Date.now()
         const isExpectedTpMineHop = !!(
           prev && moveTarget && moveTarget.tpMine && moveTarget.tpMineDirect &&
           companion.tpMineTp &&
-          jumpDist > 0.2 && jumpDist <= hopLimit + 0.75 &&
-          remainAfterHop + 0.1 < remainBeforeHop
+          jumpDist > 0.2 && jumpDist <= ((nowMp < (companion.tpGuardUntil || 0)) ? 85 : (hopLimit + 1.25)) &&
+          (remainAfterHop + 0.1 < remainBeforeHop || remainAfterHop <= 3.0)
         )
         if (prev && (jumpDist > 3 || isServerTp) && !isExpectedTpMineHop) {
           companion.authTeleports = 1
@@ -2685,7 +2785,11 @@ function createBot (opts = {}) {
               confirmDestWorld('move_player')
             }
           }
-          world.resetVerification()
+          if (!world.isReady || jumpDist > 64 || !isInDestWorld() || !world.hasColumnAt(feet.x, feet.z)) {
+            world.resetVerification()
+          } else {
+            world.verifyAt(feet)
+          }
           const now = Date.now()
           for (const [prid, t] of companion.posAt) {
             if (now - t > 3000) {
@@ -3888,8 +3992,82 @@ function createBot (opts = {}) {
     return false
   }
 
-  function canUseTpMineDirect (now = Date.now()) {
-    return !!(companion.tpMineTp && now >= (companion.tpMineTpCooldownUntil || 0))
+  function canUseTpMineDirect (nowMs = Date.now()) {
+    return !!(companion.tpMineTp && nowMs >= (companion.tpMineTpCooldownUntil || 0))
+  }
+
+  function armTpGuard (originPos, destPos, durationMs = 700) {
+    companion.tpGuardOrigin = originPos ? { x: originPos.x, y: originPos.y, z: originPos.z } : null
+    companion.tpGuardDest = destPos ? { x: destPos.x, y: destPos.y, z: destPos.z } : null
+    companion.tpGuardUntil = Date.now() + durationMs
+  }
+
+  function isTpSetback (serverFeetPos) {
+    if (!serverFeetPos || Date.now() >= (companion.tpGuardUntil || 0)) return false
+    if (!companion.tpGuardOrigin || !companion.tpGuardDest) return false
+    const toDest = Math.hypot(
+      serverFeetPos.x - companion.tpGuardDest.x,
+      serverFeetPos.y - companion.tpGuardDest.y,
+      serverFeetPos.z - companion.tpGuardDest.z
+    )
+    const toFrom = Math.hypot(
+      serverFeetPos.x - companion.tpGuardOrigin.x,
+      serverFeetPos.y - companion.tpGuardOrigin.y,
+      serverFeetPos.z - companion.tpGuardOrigin.z
+    )
+    return toFrom + 1.5 < toDest
+  }
+
+  function zeroEntityMotion (_c) {
+    // No enviar set_entity_motion al servidor (paquete server->client) para evitar flags/setbacks
+  }
+
+  function stripFlyForTp (_c) {
+    // No enviar update_abilities al servidor (paquete server->client) para evitar flags/setbacks
+  }
+
+  function runInstantFlightBurst (c, fromFeet, toFeet, yawDeg, pitchDeg, opts = {}) {
+    if (!c || c._closed || !companion.lastAuthInputPacket || !fromFeet || !toFeet) return false
+    const stepSize = Math.max(2.0, Math.min(6.0, Number(opts.stepSize) || 5.0))
+    const dx = toFeet.x - fromFeet.x
+    const dy = toFeet.y - fromFeet.y
+    const dz = toFeet.z - fromFeet.z
+    const dist = Math.hypot(dx, dy, dz)
+    if (dist < 0.1) return true
+    const steps = Math.max(1, Math.min(24, Math.ceil(dist / stepSize)))
+    const limitSteps = opts.includeFinal === false ? Math.max(0, steps - 1) : steps
+    const base = companion.lastAuthInputPacket
+    const tickZero = !!(companion.disabler && companion.disablerMode === 'sm')
+    let lastPt = { x: fromFeet.x, y: fromFeet.y, z: fromFeet.z }
+
+    for (let s = 1; s <= limitSteps; s++) {
+      const frac = s / steps
+      const pt = {
+        x: fromFeet.x + dx * frac,
+        y: fromFeet.y + dy * frac,
+        z: fromFeet.z + dz * frac
+      }
+      companion.authTick += 1n
+      const pkt = {
+        ...base,
+        pitch: pitchDeg,
+        yaw: yawDeg,
+        head_yaw: yawDeg,
+        position: { x: pt.x, y: pt.y + EYE_HEIGHT, z: pt.z },
+        move_vector: { x: 0, z: 0 },
+        analogue_move_vector: { x: 0, z: 0 },
+        raw_move_vector: { x: 0, z: 0 },
+        input_data: [],
+        interact_rotation: { x: pitchDeg, z: yawDeg },
+        camera_orientation: rotToCameraOrientation(pitchDeg, yawDeg),
+        tick: tickZero ? 0n : companion.authTick,
+        delta: { x: pt.x - lastPt.x, y: pt.y - lastPt.y, z: pt.z - lastPt.z },
+        block_action: undefined
+      }
+      c.queue('player_auth_input', pkt)
+      lastPt = pt
+    }
+    return true
   }
 
   function isNpcLikeName (name, inServerList, xuid) {
@@ -4073,6 +4251,7 @@ function createBot (opts = {}) {
     if (companion.manualControl) return
     if (!client || !['joined', 'teleporting'].includes(state.status) || !isInDestWorld()) return
     if (!companion.feetPos) return
+    if (companion.isSuffocatingNow || (world.isReady && findSuffocatingBlock(companion.feetPos, null, true) != null)) return
     if (companion.attack && companion.attackTarget) return
 
     // Ir a coordenada seleccionada desde el panel de Hallazgos (prioridad sobre caza/patrulla)
@@ -4564,9 +4743,7 @@ function createBot (opts = {}) {
       return null
     }
 
-    const recentlyHurt = (now - companion.lastHurtAt) < 7500
-    const minePassiveMode = !!(companion.tpMine && !recentlyHurt)
-    const beastActive = !!(companion.beastMode && (!companion.tpMine || recentlyHurt))
+    const beastActive = !!companion.beastMode
     if (beastActive && companion.beastReturning) {
       const masterDist = hasFreshMaster ? Math.hypot(masterPos.x - myPos.x, masterPos.y - myPos.y, masterPos.z - myPos.z) : 999
       if (now >= (companion.beastReturnUntil || 0) || (hasFreshMaster && masterDist <= Math.max(companion.keepDistance + 1.5, 4.5))) {
@@ -4604,12 +4781,13 @@ function createBot (opts = {}) {
       }
     }
 
+    const recentlyHurt = (now - companion.lastHurtAt) < 7500
+    const minePassiveMode = !!(companion.tpMine && !recentlyHurt)
     const hostileSelfDefense = !!(companion.tpMine && recentlyHurt)
     const tpRange = companion.tpAura ? Math.max(COMBAT_HIT_REACH + 0.5, Math.min(35, Number(companion.tpAuraRange) || 24)) : 0
     const beastExtraRange = beastActive ? 220 : 0
-    const mineDefenseRange = 4.5
     const selfDefenseR = minePassiveMode
-      ? mineDefenseRange
+      ? Math.max(agg.mineDefense, tpRange)
       : Math.max(COMBAT_HIT_REACH + 0.5, companion.attackRadius + agg.searchBonus, tpRange + agg.searchBonus * 0.5, beastExtraRange, recentlyHurt ? 16 : 0)
     const masterFar = !beastActive && hasFreshMaster && Math.hypot(masterPos.x - myPos.x, masterPos.z - myPos.z) > agg.masterTether
     const anchor = (hasFreshMaster && !masterFar) ? masterPos : myPos
@@ -4618,7 +4796,7 @@ function createBot (opts = {}) {
       ? pickSquadFocusName(anchor, myPos, now)
       : null
     const searchR = minePassiveMode
-      ? mineDefenseRange
+      ? agg.mineDefense
       : Math.max(COMBAT_HIT_REACH, companion.attackRadius + agg.searchBonus, tpRange + agg.searchBonus * 0.4, beastActive ? 160 : 0)
 
     if (companion.attackTarget) {
@@ -4650,7 +4828,7 @@ function createBot (opts = {}) {
         const dA = Math.hypot(tp.x - anchor.x, tp.y - anchor.y, tp.z - anchor.z)
         const dMe = Math.hypot(tp.x - myPos.x, tp.y - myPos.y, tp.z - myPos.z)
         const keepR = minePassiveMode
-          ? (mineDefenseRange + 1.5)
+          ? (agg.mineDefense + 1.0)
           : Math.max(companion.attackRadius + agg.keepBonus, tpRange + agg.keepBonus * 0.6, beastActive ? 300 : 0)
         // Si el escuadron acordó foco sobre otro jugador cercano, converger salvo que el actual esté pegado
         let switchToFocus = false
@@ -4663,7 +4841,7 @@ function createBot (opts = {}) {
             if (fDist <= searchR + 4) switchToFocus = true
           }
         }
-        if (!switchToFocus && (beastActive || (!minePassiveMode && dA <= keepR) || dMe <= (minePassiveMode ? keepR : selfDefenseR + 3.5)) && dMe <= (beastActive ? 300 : 999)) {
+        if (!switchToFocus && (beastActive || (!minePassiveMode && dA <= keepR) || dMe <= selfDefenseR + (minePassiveMode ? 1.0 : 3.5)) && dMe <= (beastActive ? 300 : 999)) {
           return rememberTarget(tRid, tp, tName ? ('jugador ' + tName) : ((entTarget && entTarget.tipo) || 'enemigo'), tName || '')
         }
       }
@@ -4687,7 +4865,7 @@ function createBot (opts = {}) {
       if (!p || (now - pAt > (beastActive ? 10500 : 4500))) continue
       const dAnchor = Math.hypot(p.x - anchor.x, p.y - anchor.y, p.z - anchor.z)
       const dMe = Math.hypot(p.x - myPos.x, p.y - myPos.y, p.z - myPos.z)
-      if (minePassiveMode && dMe > mineDefenseRange) continue
+      if (minePassiveMode && dMe > agg.mineDefense) continue
       if (!minePassiveMode && dAnchor > searchR && dMe > selfDefenseR) continue
       const focusBonus = (allyFocusNameLower && String(name).toLowerCase() === allyFocusNameLower) ? -250 : 0
       const score = Math.min(dAnchor, dMe) - 500 + focusBonus
@@ -5056,14 +5234,15 @@ function createBot (opts = {}) {
     }
   }
 
-  function emitBlinkStep (stepPos, prevStepPos, aimTarget) {
+  function emitBlinkStep (stepPos, prevStepPos, aimTarget, isCritBurst = false) {
     if (!client || client._closed || !companion.lastAuthInputPacket) return
     const ldx = aimTarget.x - stepPos.x
     const ldz = aimTarget.z - stepPos.z
-    const ldy = (aimTarget.y + 1.1) - (stepPos.y + EYE_HEIGHT)
+    const ldy = (aimTarget.y + EYE_HEIGHT - AIM_TORSO_DROP) - (stepPos.y + EYE_HEIGHT)
     const yaw = Math.hypot(ldx, ldz) > 0.05 ? Math.atan2(-ldx, ldz) * 180 / Math.PI : companion.botYaw
     const pitch = Math.atan2(-ldy, Math.max(0.05, Math.hypot(ldx, ldz))) * 180 / Math.PI
     const base = companion.lastAuthInputPacket
+    const tickZero = !!(companion.disabler && companion.disablerMode === 'sm')
     companion.authTick += 1n
     client.queue('player_auth_input', {
       ...base,
@@ -5071,15 +5250,18 @@ function createBot (opts = {}) {
       yaw,
       head_yaw: yaw,
       position: { x: stepPos.x, y: stepPos.y + EYE_HEIGHT, z: stepPos.z },
-      move_vector: { x: 0, y: 0 },
-      analogue_move_vector: { x: 0, y: 0 },
-      raw_move_vector: { x: 0, y: 0 },
-      input_data: [],
-      interact_rotation: { x: pitch, y: yaw },
-      tick: companion.authTick,
-      delta: prevStepPos
-        ? { x: stepPos.x - prevStepPos.x, y: stepPos.y - prevStepPos.y, z: stepPos.z - prevStepPos.z }
-        : { x: 0, y: 0, z: 0 },
+      move_vector: { x: 0, z: 0 },
+      analogue_move_vector: { x: 0, z: 0 },
+      raw_move_vector: { x: 0, z: 0 },
+      input_data: isCritBurst ? ['start_falling', 'sprinting'] : [],
+      interact_rotation: { x: pitch, z: yaw },
+      camera_orientation: rotToCameraOrientation(pitch, yaw),
+      tick: tickZero ? 0n : companion.authTick,
+      delta: isCritBurst
+        ? { x: 0, y: -0.0784, z: 0 }
+        : (prevStepPos
+            ? { x: stepPos.x - prevStepPos.x, y: stepPos.y - prevStepPos.y, z: stepPos.z - prevStepPos.z }
+            : { x: 0, y: 0, z: 0 }),
       block_action: undefined
     })
   }
@@ -5137,33 +5319,18 @@ function createBot (opts = {}) {
       if (passable) {
         strikePos = { x: sx, y: sy, z: sz }
         const hopDist = Math.hypot(strikePos.x - pos.x, strikePos.y - pos.y, strikePos.z - pos.z)
-        const stepSize = beastBlinkAllowed ? 1.85 : (lbBlinkAllowed ? Math.max(1.2, Number(companion.killauraReachSpeed) || 1.6) : 1.55)
+        const stepSize = beastBlinkAllowed ? 2.6 : (lbBlinkAllowed ? Math.max(1.4, Number(companion.killauraReachSpeed) || 1.8) : 1.75)
         const steps = Math.max(2, Math.min(5, Math.ceil(hopDist / stepSize)))
         let prevStep = pos
         for (let s = 1; s <= steps; s++) {
           const t = s / steps
           const isFinal = s === steps
-          const isPenultimate = s === steps - 1
-          const baseNext = {
+          const nextStep = {
             x: pos.x + (strikePos.x - pos.x) * t,
-            y: pos.y + (strikePos.y - pos.y) * t,
+            y: pos.y + (strikePos.y - pos.y) * t + (forceCrit && !isFinal ? 0.16 * t : 0),
             z: pos.z + (strikePos.z - pos.z) * t
           }
-          let nextStep = baseNext
-          if (forceCrit) {
-            if (isPenultimate) {
-              nextStep = { ...baseNext, y: Math.max(baseNext.y + 0.22, strikePos.y + 0.22) }
-            } else if (isFinal) {
-              if (prevStep.y - baseNext.y < 0.14) {
-                const crestStep = { x: baseNext.x, y: baseNext.y + 0.22, z: baseNext.z }
-                emitBlinkStep(crestStep, prevStep, aimTp)
-                prevStep = crestStep
-              }
-            } else {
-              nextStep = { ...baseNext, y: baseNext.y + 0.18 * t }
-            }
-          }
-          emitBlinkStep(nextStep, prevStep, aimTp)
+          emitBlinkStep(nextStep, prevStep, aimTp, forceCrit && isFinal)
           prevStep = nextStep
           if (isFinal) strikePos = nextStep
         }
@@ -5171,16 +5338,17 @@ function createBot (opts = {}) {
       }
     }
     if (!didBlink && forceCrit && companion.lastAuthInputPacket) {
-      // Garantiza 100% golpe critico en cuerpo a cuerpo (!onGround + delta.y < 0 + sin sprint)
-      const basePos = strikePos || pos
-      const crest = { x: basePos.x, y: basePos.y + 0.20, z: basePos.z }
-      const drop = { x: basePos.x, y: basePos.y + 0.04, z: basePos.z }
-      emitBlinkStep(crest, basePos, aimTp || basePos)
-      emitBlinkStep(drop, crest, aimTp || basePos)
-      strikePos = drop
-      companion.onGround = false
-      companion.velY = -0.16
+      // Paradox queueCritAuthBurst: delta.y = -0.0784 + ['start_falling', 'sprinting'] sin sprint_down (sin rebote artificial)
+      emitBlinkStep(strikePos || pos, strikePos || pos, aimTp || strikePos || pos, true)
     }
+
+    const clickPos = aimTp
+      ? {
+          x: aimTp.x - strikePos.x,
+          y: (aimTp.y + EYE_HEIGHT - AIM_TORSO_DROP) - (strikePos.y + EYE_HEIGHT),
+          z: aimTp.z - strikePos.z
+        }
+      : { x: 0, y: 0, z: 0 }
 
     const totalHits = Math.max(1, Math.min(3, hitCount))
     for (let h = 0; h < totalHits; h++) {
@@ -5203,7 +5371,7 @@ function createBot (opts = {}) {
             hand: 0,
             held_item: held,
             player_pos: { x: strikePos.x, y: strikePos.y + EYE_HEIGHT, z: strikePos.z },
-            click_pos: { x: 0, y: 0, z: 0 }
+            click_pos: clickPos
           }
         }
       })
@@ -5211,7 +5379,7 @@ function createBot (opts = {}) {
 
     if (didBlink) {
       const hopDist = Math.hypot(strikePos.x - pos.x, strikePos.y - pos.y, strikePos.z - pos.z)
-      const stepSize = beastBlinkAllowed ? 1.85 : (lbBlinkAllowed ? Math.max(1.2, Number(companion.killauraReachSpeed) || 1.6) : 1.55)
+      const stepSize = beastBlinkAllowed ? 2.6 : (lbBlinkAllowed ? Math.max(1.4, Number(companion.killauraReachSpeed) || 1.8) : 1.75)
       const steps = Math.max(1, Math.min(5, Math.ceil(hopDist / stepSize)))
       let prevStep = strikePos
       for (let s = 1; s <= steps; s++) {
@@ -5357,6 +5525,8 @@ function createBot (opts = {}) {
     }
     if (companion.attackPausedUntil && Date.now() < companion.attackPausedUntil) return
     const nowCheck = Date.now()
+    const suffocatingNow = !!(companion.isSuffocatingNow || companion.tpMineState === 'suffocating' || (world.isReady && companion.feetPos && findSuffocatingBlock(companion.feetPos, null, true) != null))
+    if (suffocatingNow) return
     const mineDefenseTrigger = !!(companion.tpMine && (nowCheck - (companion.lastHurtAt || 0)) < 7500)
     if (!client || !['joined', 'teleporting'].includes(state.status) || (!companion.attack && !mineDefenseTrigger) || !isInDestWorld()) return
     const pos = companion.feetPos
@@ -5374,7 +5544,7 @@ function createBot (opts = {}) {
 
     const now = Date.now()
     const agg = getAggressionProfile()
-    const beastActive = !!(companion.beastMode && (!companion.tpMine || mineDefenseTrigger))
+    const beastActive = !!companion.beastMode
     const targetPlayerName = companion.players.get(String(target.rid))
     if (targetPlayerName) {
       squadCombatIntel.set(account, {
@@ -5870,10 +6040,16 @@ function createBot (opts = {}) {
       return
     }
 
-    const mineHoldingPick = companion.tpMine && !companion.attackTarget && (companion.tpMineState === 'mining' || companion.tpMineState === 'moving' || companion.tpMineState === 'suffocating')
+    const isSuffNow = !!(companion.isSuffocatingNow || companion.tpMineState === 'suffocating' || (world.isReady && companion.feetPos && findSuffocatingBlock(companion.feetPos, null, true) != null))
+    if (isSuffNow) {
+      if (companion.eatingUntil) finishEating(true)
+      autoSelectPickaxe()
+      return
+    }
+
+    const mineHoldingPick = companion.tpMine && !companion.attackTarget
     if (companion.useSword && !mineHoldingPick && !pixelBuildQueue && !companion.constructorFormation) autoSelectWeapon()
     if (!companion.autoEat || now < companion.eatCooldownUntil) return
-    if (companion.tpMine && (companion.tpMineState === 'suffocating' || (world.isReady && companion.feetPos && findSuffocatingBlock(companion.feetPos, null, true) != null))) return
 
     const tpMineActive = !!companion.tpMine
     const inActiveFight = !!(companion.attack && companion.attackTarget)
@@ -6208,14 +6384,14 @@ function createBot (opts = {}) {
     let baseMs = 650
     if (n.includes('ancient_debris')) baseMs = 2600
     else if (n.includes('obsidian')) baseMs = 5000
-    else if (n.includes('deepslate_') && n.includes('_ore')) baseMs = 1350
-    else if (n.includes('deepslate')) baseMs = 1000
-    else if (n.includes('_ore')) baseMs = 980
-    else if (n.includes('stone') || n.includes('granite') || n.includes('diorite') || n.includes('andesite') || n.includes('tuff')) baseMs = 500
-    else if (n.includes('log') || n.includes('wood') || n.includes('planks')) baseMs = 1100
+    else if (n.includes('deepslate_') && n.includes('_ore')) baseMs = 1250
+    else if (n.includes('deepslate')) baseMs = 900
+    else if (n.includes('_ore')) baseMs = 880
+    else if (n.includes('stone') || n.includes('granite') || n.includes('diorite') || n.includes('andesite') || n.includes('tuff')) baseMs = 520
+    else if (n.includes('log') || n.includes('wood') || n.includes('planks')) baseMs = 1000
     else if (n.includes('leaves')) baseMs = 260
-    else if (n.includes('grass_block') || n.includes('mycelium') || n.includes('podzol') || n.includes('mud')) baseMs = 680
-    else if (n.includes('dirt') || n.includes('gravel') || n.includes('sand') || n.includes('netherrack')) baseMs = 520
+    else if (n.includes('grass_block') || n.includes('mycelium') || n.includes('podzol') || n.includes('mud')) baseMs = 620
+    else if (n.includes('dirt') || n.includes('gravel') || n.includes('sand') || n.includes('netherrack')) baseMs = 480
 
     const pName = pickItem ? resolveItemName(pickItem).toLowerCase() : ''
     const hasPick = pName.includes('pickaxe')
@@ -6227,20 +6403,20 @@ function createBot (opts = {}) {
     let mult = 1.6
     if (pName.includes('netherite_pickaxe')) mult = 0.62
     else if (pName.includes('diamond_pickaxe')) mult = 0.72
-    else if (pName.includes('iron_pickaxe')) mult = 0.95
-    else if (pName.includes('copper_pickaxe')) mult = 1.18
+    else if (pName.includes('iron_pickaxe')) mult = 0.92
     else if (pName.includes('stone_pickaxe')) mult = 1.25
     else if (pName.includes('golden_pickaxe')) mult = 0.75
-    else if (pName.includes('wooden_pickaxe')) mult = 2.35
 
+    let hasEff5 = false
     if (pickItem) {
       for (const e of getItemEnchantments(pickItem)) {
         if (e.id === 15) {
-          mult *= (companion.autoEff5 && e.lvl >= 5) ? 0.24 : Math.max(0.32, 1 - e.lvl * 0.14) // Efficiency V
+          if (e.lvl >= 5) hasEff5 = true
+          mult *= Math.max(0.28, 1 / (1 + 0.30 * e.lvl))
         }
       }
     }
-    return Math.max(companion.autoEff5 ? 160 : 260, Math.round(baseMs * mult))
+    return Math.max(hasEff5 ? 220 : 300, Math.round(baseMs * mult))
   }
 
   function isBreakableTunnelBlock (info) {
@@ -6274,6 +6450,12 @@ function createBot (opts = {}) {
     companion.tpMineBreakJob = null
   }
 
+  function isExactHazardBlock (info) {
+    if (!info || !info.name) return false
+    const n = String(info.name).toLowerCase()
+    return n.includes('lava') || n.includes('fire') || n.includes('magma') || n.includes('cactus') || n.includes('wither_rose')
+  }
+
   // Retorna 'breaking' | 'done' | 'protected' | 'abort'
   function tickBlockBreak (targetBlock, isOre, opts = {}) {
     if (!client || client._closed || !companion.botRuntimeId || !companion.feetPos) return 'abort'
@@ -6288,7 +6470,9 @@ function createBot (opts = {}) {
       return 'abort'
     }
     const info = world.getBlockInfo(bx, by, bz)
-    const hazardHit = opts.allowNearHazard ? world.isHazardAt(bx, by, bz) : world.isHazardAround(bx, by, bz)
+    const hazardHit = opts.suffocating
+      ? isExactHazardBlock(info)
+      : (opts.allowNearHazard ? world.isHazardAt(bx, by, bz) : world.isHazardAround(bx, by, bz))
     const blockKey = bx + ',' + by + ',' + bz
     if (!info || !info.solid || hazardHit) {
       const wasDone = !info || !info.solid
@@ -6306,122 +6490,178 @@ function createBot (opts = {}) {
     const coords = { x: bx, y: by, z: bz }
 
     companion.lookTarget = { x: bx + 0.5, y: by + 0.5, z: bz + 0.5, eyeOffset: 0 }
+    const ldxLook = (bx + 0.5) - pos.x
+    const ldyLook = (by + 0.5) - (pos.y + EYE_HEIGHT)
+    const ldzLook = (bz + 0.5) - pos.z
+    const lHoriz = Math.hypot(ldxLook, ldzLook)
+    if (lHoriz > 0.02 || Math.abs(ldyLook) > 0.02) {
+      companion.botYaw = Math.atan2(-ldxLook, ldzLook) * 180 / Math.PI
+      companion.botPitch = Math.atan2(-ldyLook, Math.max(0.05, lHoriz)) * 180 / Math.PI
+    }
 
     let job = companion.tpMineBreakJob
+    const curPickSlot = pick && pick.slot != null ? pick.slot : (companion.selectedSlot || 0)
+    const curDur = computeBreakDurationMs(info.name, pick && pick.item)
+    if (job && job.x === bx && job.y === by && job.z === bz && !job.sentBreak) {
+      if (curDur < job.durationMs) job.durationMs = curDur
+      if (job.pickSlot !== curPickSlot) {
+        job.pickSlot = curPickSlot
+        job.durationMs = curDur
+        job.reSyncStart = true
+      }
+    }
     if (!job || job.x !== bx || job.y !== by || job.z !== bz) {
       if (job) abortBreakJob()
-      const durationMs = computeBreakDurationMs(info.name, pick && pick.item)
       job = {
         x: bx, y: by, z: bz,
         name: info.name,
         stateId: info.stateId || targetBlock.stateId || 0,
         face,
+        pickSlot: curPickSlot,
         startedAt: switchedSlot ? (now + 50) : now,
         reSyncStart: switchedSlot,
-        durationMs,
+        durationMs: curDur,
         lastCrackAt: now,
         sentBreak: false,
         sentRetryBreak: false,
         sentSecondRetry: false,
+        didFallbackRetry: false,
         sentBreakAt: 0,
         verifyUntil: 0,
         isOre: !!isOre
       }
       companion.tpMineBreakJob = job
-      try {
-        client.queue('player_action', {
-          runtime_entity_id: BigInt(companion.botRuntimeId),
-          action: 'start_break',
-          position: coords,
-          result_position: coords,
-          face
-        })
-        companion.tpMinePendingBlocks.push({ action: 'start_break', position: coords, face })
-        client.queue('animate', {
-          action_id: 'swing_arm',
-          runtime_entity_id: BigInt(companion.botRuntimeId),
-          data: 0,
-          has_swing_source: false,
-          hand: 0
-        })
-      } catch (e) {}
-      return 'breaking'
-    }
-
-    if (job.reSyncStart && now >= job.startedAt) {
-      job.reSyncStart = false
-      try {
-        client.queue('player_action', {
-          runtime_entity_id: BigInt(companion.botRuntimeId),
-          action: 'start_break',
-          position: coords,
-          result_position: coords,
-          face: job.face
-        })
-        companion.tpMinePendingBlocks.push({ action: 'start_break', position: coords, face: job.face })
-      } catch (e) {}
-    }
-
-    const sendStopAndBreak = () => {
-      const slot = pick && pick.slot != null ? pick.slot : (companion.selectedSlot || 0)
-      const held = toWireItem((pick && pick.item) || companion.inventory.get(slot))
-      try {
-        client.queue('player_action', {
-          runtime_entity_id: BigInt(companion.botRuntimeId),
-          action: 'stop_break',
-          position: coords,
-          result_position: coords,
-          face: job.face
-        })
-        companion.tpMinePendingBlocks.push({ action: 'predict_break', position: coords, face: job.face })
-        companion.tpMinePendingBlocks.push({ action: 'stop_break', position: coords, face: job.face })
-        client.queue('inventory_transaction', {
-          transaction: {
-            legacy: { legacy_request_id: 0 },
-            transaction_type: 'item_use',
-            actions: [],
-            transaction_data: {
-              action_type: 'break_block',
-              trigger_type: 'player_input',
-              block_position: coords,
-              face: job.face,
-              hotbar_slot: slot,
-              hand: 'main_hand',
-              held_item: held,
-              player_pos: { x: pos.x, y: pos.y + EYE_HEIGHT, z: pos.z },
-              click_pos: { x: 0.5, y: 0.5, z: 0.5 },
-              block_runtime_id: job.stateId || 0,
-              client_prediction: 'success',
-              client_cooldown_state: 'off'
-            }
-          }
-        })
-      } catch (e) {}
-    }
-
-    if (job.sentBreak) {
-      if (!job.sentRetryBreak && now - (job.sentBreakAt || 0) >= 350) {
-        job.sentRetryBreak = true
+      companion.tpMinePendingBlocks.push(
+        { action: 'start_break', position: coords, face },
+        companion.serverAuthBlockBreaking
+          ? { action: 'continue_break', position: coords, face }
+          : { action: 'crack_break', position: coords, face }
+      )
+      setImmediate(() => {
+        if (!client || client._closed || !companion.botRuntimeId) return
         try {
+          client.queue('player_action', {
+            runtime_entity_id: BigInt(companion.botRuntimeId),
+            action: 'start_break',
+            position: coords,
+            result_position: coords,
+            face
+          })
           client.queue('player_action', {
             runtime_entity_id: BigInt(companion.botRuntimeId),
             action: 'crack_break',
             position: coords,
             result_position: coords,
-            face: job.face
+            face
           })
-          companion.tpMinePendingBlocks.push({ action: 'crack_break', position: coords, face: job.face })
-          companion.tpMinePendingBlocks.push({ action: 'continue_break', position: coords, face: job.face })
+          client.queue('animate', {
+            action_id: 'swing_arm',
+            runtime_entity_id: BigInt(companion.botRuntimeId),
+            data: 0,
+            has_swing_source: false,
+            hand: 0
+          })
         } catch (e) {}
-        sendStopAndBreak()
-      } else if (!job.sentSecondRetry && now - (job.sentBreakAt || 0) >= 850) {
+      })
+      return 'breaking'
+    }
+
+    if (job.reSyncStart && now >= job.startedAt) {
+      job.reSyncStart = false
+      companion.tpMinePendingBlocks.push({ action: 'start_break', position: coords, face: job.face })
+      try {
+        client.queue('player_action', {
+          runtime_entity_id: BigInt(companion.botRuntimeId),
+          action: 'start_break',
+          position: coords,
+          result_position: coords,
+          face: job.face
+        })
+      } catch (e) {}
+    }
+
+    const sendStopAndBreak = (forceFallbackBreak = false) => {
+      const slot = pick && pick.slot != null ? pick.slot : (companion.selectedSlot || 0)
+      const held = toWireItem((pick && pick.item) || companion.inventory.get(slot))
+      try {
+        if (companion.serverAuthBlockBreaking) {
+          companion.tpMinePendingBlocks.push({ action: 'predict_break', position: coords, face: job.face })
+        }
+        companion.tpMineCooldownUntil = now + 120
+        setImmediate(() => {
+          if (!client || client._closed || !companion.botRuntimeId) return
+          try {
+            client.queue('player_action', {
+              runtime_entity_id: BigInt(companion.botRuntimeId),
+              action: 'stop_break',
+              position: coords,
+              result_position: coords,
+              face: job.face
+            })
+            if (!companion.serverAuthBlockBreaking || forceFallbackBreak) {
+              client.queue('inventory_transaction', {
+                transaction: {
+                  legacy: { legacy_request_id: 0 },
+                  transaction_type: 'item_use',
+                  actions: [],
+                  transaction_data: {
+                    action_type: 'break_block',
+                    trigger_type: 'player_input',
+                    block_position: coords,
+                    face: job.face,
+                    hotbar_slot: slot,
+                    hand: 'main_hand',
+                    held_item: held,
+                    player_pos: { x: pos.x, y: pos.y + EYE_HEIGHT, z: pos.z },
+                    click_pos: { x: 0.5, y: 0.5, z: 0.5 },
+                    block_runtime_id: job.stateId || 0,
+                    client_prediction: 'success',
+                    client_cooldown_state: 'off'
+                  }
+                }
+              })
+            }
+          } catch (e) {}
+        })
+      } catch (e) {}
+    }
+
+    if (job.sentBreak) {
+      if (!job.sentRetryBreak && now - (job.sentBreakAt || 0) >= 300) {
+        job.sentRetryBreak = true
+        sendStopAndBreak(true)
+      } else if (!job.sentSecondRetry && now - (job.sentBreakAt || 0) >= 700) {
         job.sentSecondRetry = true
-        try {
-          companion.tpMinePendingBlocks.push({ action: 'crack_break', position: coords, face: job.face })
-        } catch (e) {}
-        sendStopAndBreak()
+        sendStopAndBreak(true)
       }
       if (now >= job.verifyUntil) {
+        if (opts.suffocating && !job.didFallbackRetry) {
+          job.didFallbackRetry = true
+          job.startedAt = now
+          job.lastCrackAt = now
+          job.sentBreak = false
+          job.sentRetryBreak = false
+          job.sentSecondRetry = false
+          job.sentBreakAt = 0
+          job.verifyUntil = 0
+          job.durationMs = Math.max(300, Math.round((job.durationMs || 600) * 0.85))
+          companion.tpMinePendingBlocks.push(
+            { action: 'start_break', position: coords, face: job.face },
+            companion.serverAuthBlockBreaking
+              ? { action: 'continue_break', position: coords, face: job.face }
+              : { action: 'crack_break', position: coords, face: job.face }
+          )
+          try {
+            client.queue('player_action', {
+              runtime_entity_id: BigInt(companion.botRuntimeId),
+              action: 'start_break',
+              position: coords,
+              result_position: coords,
+              face: job.face
+            })
+          } catch (e) {}
+          return 'breaking'
+        }
         const attempts = (companion.tpMineBreakAttempts.get(blockKey) || 0) + 1
         companion.tpMineBreakAttempts.set(blockKey, attempts)
         companion.tpMineBreakJob = null
@@ -6436,7 +6676,7 @@ function createBot (opts = {}) {
       companion.tpMineBreakAttempts.set(blockKey, attempts)
       abortBreakJob()
       if (attempts >= 2) {
-        companion.tpMineSkipUntil.set(blockKey, now + 25000)
+        companion.tpMineSkipUntil.set(blockKey, now + (opts.suffocating ? 10000 : 25000))
       }
       return 'abort'
     }
@@ -6444,6 +6684,11 @@ function createBot (opts = {}) {
     if (now - job.lastCrackAt >= 48) {
       job.lastCrackAt = now
       try {
+        companion.tpMinePendingBlocks.push(
+          companion.serverAuthBlockBreaking
+            ? { action: 'continue_break', position: coords, face: job.face }
+            : { action: 'crack_break', position: coords, face: job.face }
+        )
         client.queue('player_action', {
           runtime_entity_id: BigInt(companion.botRuntimeId),
           action: 'crack_break',
@@ -6451,7 +6696,6 @@ function createBot (opts = {}) {
           result_position: coords,
           face: job.face
         })
-        companion.tpMinePendingBlocks.push({ action: 'crack_break', position: coords, face: job.face })
         client.queue('animate', {
           action_id: 'swing_arm',
           runtime_entity_id: BigInt(companion.botRuntimeId),
@@ -6463,10 +6707,12 @@ function createBot (opts = {}) {
     }
 
     if (now >= job.startedAt + job.durationMs) {
-      sendStopAndBreak()
+      sendStopAndBreak(false)
       job.sentBreak = true
       job.sentBreakAt = now
-      job.verifyUntil = now + (opts.suffocating ? 1850 : 1200)
+      job.verifyUntil = now + (opts.suffocating
+        ? Math.max(2400, Math.min(4500, Math.round((job.durationMs || 800) * 0.75 + 1800)))
+        : 1200)
       return 'breaking'
     }
     return 'breaking'
@@ -6483,14 +6729,12 @@ function createBot (opts = {}) {
     let protectedFallback = null
 
     const wantDigUnder = (dy < -1.4 && (distXZ < 2.6 || forceDescend || (companion.stallMs > 400 && dy < -2.5)))
-    if (dy > 0.9) {
-      for (const cy of [pos.y + 2.05, pos.y + 1.85]) {
-        const headClear = world.getBlockInfo(pos.x, cy, pos.z)
-        if (headClear && headClear.solid) {
-          const hk = headClear.x + ',' + headClear.y + ',' + headClear.z
-          if ((!skipKeys || !skipKeys.has(hk)) && isBreakableTunnelBlock(headClear) && !world.isHazardAround(headClear.x, headClear.y, headClear.z)) {
-            return headClear
-          }
+    if (dy > 0.9 && distXZ > 0.35) {
+      const headClear = world.getBlockInfo(pos.x, pos.y + 2.05, pos.z)
+      if (headClear && headClear.solid) {
+        const hk = headClear.x + ',' + headClear.y + ',' + headClear.z
+        if ((!skipKeys || !skipKeys.has(hk)) && isBreakableTunnelBlock(headClear) && !world.isHazardAround(headClear.x, headClear.y, headClear.z)) {
+          return headClear
         }
       }
     }
@@ -6583,22 +6827,49 @@ function createBot (opts = {}) {
 
   function findSuffocatingBlock (pos, skipKeys = null, includeAllSolid = false) {
     if (!pos) return null
-    const offsets = [
+    const coreOffsets = [
       [0, 0],
-      [-0.31, -0.31], [0.31, -0.31], [-0.31, 0.31], [0.31, 0.31],
-      [0.31, 0], [-0.31, 0], [0, 0.31], [0, -0.31]
+      [-0.12, -0.12], [0.12, -0.12], [-0.12, 0.12], [0.12, 0.12]
     ]
-    // Cabeza/ojos primero (exacto EYE_HEIGHT 1.62 donde empieza dano de asfixia en Bedrock), luego torso y pies
-    const yLevels = [pos.y + 1.78, pos.y + 1.62, pos.y + 1.35, pos.y + 0.90, pos.y + 0.16]
+    const edgeOffsets = [
+      [-0.27, -0.27], [0.27, -0.27], [-0.27, 0.27], [0.27, 0.27],
+      [0.27, 0], [-0.27, 0], [0, 0.27], [0, -0.27]
+    ]
+    const yLevels = [pos.y + 1.62, pos.y + 1.74, pos.y + 1.30, pos.y + 0.90, pos.y + 0.20]
     let unbreakableHit = null
-    for (const py of yLevels) {
-      for (const [ox, oz] of offsets) {
-        const b = world.getBlockInfo(pos.x + ox, py, pos.z + oz)
-        if (!b || !b.solid) continue
-        const k = b.x + ',' + b.y + ',' + b.z
-        const skipped = !!(skipKeys && skipKeys.has(k))
-        if (!skipped && isBreakableTunnelBlock(b) && !world.isHazardAt(b.x, b.y, b.z)) return b
-        if (!unbreakableHit) unbreakableHit = { ...b, isProtectedOrHard: true }
+    const centerPassable = world.isPassableColumn(Math.floor(pos.x) + 0.5, pos.y, Math.floor(pos.z) + 0.5)
+
+    for (const isEdgePass of [false, true]) {
+      const offsets = isEdgePass ? edgeOffsets : coreOffsets
+      for (const py of yLevels) {
+        for (const [ox, oz] of offsets) {
+          const b = world.getBlockInfo(pos.x + ox, py, pos.z + oz)
+          if (!b || !b.solid) continue
+          const k = b.x + ',' + b.y + ',' + b.z
+          const skipped = !!(skipKeys && skipKeys.has(k))
+          if (!skipped && isBreakableTunnelBlock(b) && !isExactHazardBlock(b)) {
+            return { ...b, isEdgeClip: isEdgePass && centerPassable }
+          }
+          if (!unbreakableHit) unbreakableHit = { ...b, isProtectedOrHard: true }
+        }
+      }
+    }
+
+    if (unbreakableHit) {
+      const fx = Math.floor(pos.x)
+      const fy = Math.floor(pos.y)
+      const fz = Math.floor(pos.z)
+      const escapeNeighbors = [
+        [0, 2, 0],
+        [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1],
+        [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]
+      ]
+      for (const [dx, dy, dz] of escapeNeighbors) {
+        const nb = world.getBlockInfo(fx + dx, fy + dy, fz + dz)
+        if (!nb || !nb.solid) continue
+        const k = nb.x + ',' + nb.y + ',' + nb.z
+        if (skipKeys && skipKeys.has(k)) continue
+        if (isBreakableTunnelBlock(nb) && !isExactHazardBlock(nb)) return nb
       }
     }
     return includeAllSolid ? unbreakableHit : null
@@ -6622,11 +6893,12 @@ function createBot (opts = {}) {
     return true
   }
 
-  function handleProtectedBlock (bx, by, bz, wasTarget, blockName = '') {
+  function handleProtectedBlock (bx, by, bz, wasTarget, blockName = '', opts = {}) {
     const now = Date.now()
     const key = Math.floor(bx) + ',' + Math.floor(by) + ',' + Math.floor(bz)
-    companion.tpMineSkipUntil.set(key, now + 90000)
-    squadProtectedBlocks.set(key, now + 90000)
+    const skipMs = opts.suffocating ? 10000 : 90000
+    companion.tpMineSkipUntil.set(key, now + skipMs)
+    squadProtectedBlocks.set(key, now + skipMs)
     companion.tpMineProtectedHits = (companion.tpMineProtectedHits || 0) + 1
     addLog('info', 'TP-Mine: Bloque protegido ' + (blockName || key) + ' (' + companion.tpMineProtectedHits + '/3)')
     if (wasTarget) {
@@ -6638,24 +6910,25 @@ function createBot (opts = {}) {
     const pos = companion.feetPos
     const trappedHit = (pos && world.isReady) ? findSuffocatingBlock(pos, null, true) : null
     const positionIsClear = !!(pos && world.isReady && !trappedHit && world.isPassableColumn(pos.x, pos.y + 0.1, pos.z))
-    const safeExit = (pos && world.isReady && !positionIsClear ? world.findSafeStandPosNearBlock(bx, by, bz, pos) : null) || companion.tpMineLastSafePos
+    const safeExit = (pos && world.isReady && !positionIsClear
+      ? (world.findNearestOpenPocket(pos, 4) || world.findSafeStandPosNearBlock(bx, by, bz, pos) || companion.tpMineLastSafePos)
+      : null)
+    const allowDirectExit = canUseTpMineDirect(now) && !(!companion.disabler && now < (companion.tpMineForceDigUntil || 0))
     if (safeExit && pos && !positionIsClear) {
       companion.tpMineTpCooldownUntil = 0
-      companion.tpMineSolidSince = 0
       companion.walkTarget = {
         x: safeExit.x,
         y: safeExit.y,
         z: safeExit.z,
         tpMine: true,
-        tpMineDirect: true,
+        tpMineDirect: allowDirectExit,
         tpMineHold: true
       }
       companion.tpMineState = 'moving'
       state.lastAction = 'TP-Mine: Bloque protegido; saliendo a posicion segura'
       addLog('info', 'TP-Mine: Saliendo de bloque protegido para evitar asfixia')
     }
-    if (companion.tpMineProtectedHits >= 3 && companion.feetPos) {
-      const pos = companion.feetPos
+    if (companion.tpMineProtectedHits >= 3 && companion.feetPos && !opts.suffocating) {
       const origin = companion.tpMineSpawnPos || pos
       let ang = Math.atan2(pos.z - origin.z, pos.x - origin.x)
       if (Math.hypot(pos.x - origin.x, pos.z - origin.z) < 4) {
@@ -6682,9 +6955,240 @@ function createBot (opts = {}) {
     if (!client || client._closed || !['joined', 'teleporting'].includes(state.status) || !isInDestWorld()) return
     const pos = companion.feetPos
     if (!pos || !companion.spawned) return
+    const now = Date.now()
     if (!companion.tpMineSpawnPos && state.phase === 'dest') {
       companion.tpMineSpawnPos = { x: pos.x, y: pos.y, z: pos.z }
     }
+
+    if (now - companion.tpMineLastSubchunkAt > 1800) {
+      companion.tpMineLastSubchunkAt = now
+      requestNearbySubchunks(client, true)
+    }
+
+    if (!world.isReady) world.verifyAt(pos)
+
+    for (const [k, exp] of companion.tpMineSkipUntil) {
+      if (now >= exp) companion.tpMineSkipUntil.delete(k)
+    }
+    const preMergedSkipKeys = buildMergedSkipKeys()
+    const canDirectTp = canUseTpMineDirect(now)
+
+    const computePickupSpot = (tx, ty, tz, refPos) => {
+      const bx = Math.floor(tx)
+      const bz = Math.floor(tz)
+      const baseY = Math.floor(ty)
+      const oreAbove = world.getBlockInfo(bx, baseY + 1, bz)
+      const oreBelow = world.getBlockInfo(bx, baseY - 1, bz)
+      const oreAboveSolid = !!(oreAbove && oreAbove.solid)
+      const oreBelowSolid = !!(oreBelow && oreBelow.solid)
+
+      if (!world.isHazardAt(bx + 0.5, baseY - 1, bz + 0.5) && !world.isHazardAt(bx + 0.5, baseY, bz + 0.5)) {
+        const holeFeetClear = !oreBelowSolid && world.isPassableColumn(bx + 0.5, baseY - 1, bz + 0.5)
+        const holeFloorOk = world.hasFloorBelow(bx + 0.5, baseY - 1, bz + 0.5) === true ||
+          world.hasSafeGroundWithin(bx + 0.5, baseY - 1, bz + 0.5, 1.5) === true
+        if (holeFeetClear && holeFloorOk) {
+          return { x: bx + 0.5, y: baseY - 1, z: bz + 0.5, bx, by: baseY - 1, bz, oreX: bx, oreY: baseY, oreZ: bz, headInHole: true }
+        }
+      }
+
+      if (!oreAboveSolid &&
+        !world.isHazardAt(bx + 0.5, baseY, bz + 0.5) &&
+        !world.isHazardAt(bx + 0.5, baseY + 1, bz + 0.5) &&
+        world.isPassableColumn(bx + 0.5, baseY, bz + 0.5) &&
+        (world.hasFloorBelow(bx + 0.5, baseY, bz + 0.5) === true || world.hasSafeGroundWithin(bx + 0.5, baseY, bz + 0.5, 1.5) === true)) {
+        return { x: bx + 0.5, y: baseY, z: bz + 0.5, bx, by: baseY, bz, oreX: bx, oreY: baseY, oreZ: bz, headInHole: false }
+      }
+
+      if (oreBelowSolid &&
+        isBreakableTunnelBlock(oreBelow) &&
+        !world.isHazardAt(bx + 0.5, baseY - 1, bz + 0.5) &&
+        !world.isHazardAround(bx, baseY - 1, bz) &&
+        world.hasFloorBelow(bx + 0.5, baseY - 1, bz + 0.5) === true) {
+        return {
+          x: bx + 0.5, y: baseY - 1, z: bz + 0.5, bx, by: baseY - 1, bz,
+          oreX: bx, oreY: baseY, oreZ: bz, headInHole: true,
+          clearBeforePickup: { x: bx, y: baseY - 1, z: bz }
+        }
+      }
+
+      if (oreAboveSolid &&
+        isBreakableTunnelBlock(oreAbove) &&
+        !world.isHazardAt(bx + 0.5, baseY + 1, bz + 0.5) &&
+        !world.isHazardAround(bx, baseY + 1, bz) &&
+        world.hasFloorBelow(bx + 0.5, baseY, bz + 0.5) === true) {
+        return {
+          x: bx + 0.5, y: baseY, z: bz + 0.5, bx, by: baseY, bz,
+          oreX: bx, oreY: baseY, oreZ: bz, headInHole: false,
+          clearBeforePickup: { x: bx, y: baseY + 1, z: bz }
+        }
+      }
+
+      for (const dy of [-2, -3]) {
+        const py = baseY + dy
+        if (world.isHazardAt(bx + 0.5, py, bz + 0.5)) continue
+        if (world.isPassableColumn(bx + 0.5, py, bz + 0.5) && world.hasFloorBelow(bx + 0.5, py, bz + 0.5) === true) {
+          return { x: bx + 0.5, y: py, z: bz + 0.5, bx, by: py, bz, oreX: bx, oreY: baseY, oreZ: bz }
+        }
+      }
+      const nearSafe = world.findSafeStandPosNearBlock(bx, baseY, bz, refPos)
+      if (nearSafe) {
+        return { x: nearSafe.x, y: nearSafe.y, z: nearSafe.z, bx: Math.floor(nearSafe.x), by: Math.floor(nearSafe.y), bz: Math.floor(nearSafe.z), oreX: bx, oreY: baseY, oreZ: bz }
+      }
+      if (refPos) {
+        return { x: refPos.x, y: refPos.y, z: refPos.z, bx: Math.floor(refPos.x), by: Math.floor(refPos.y), bz: Math.floor(refPos.z), oreX: bx, oreY: baseY, oreZ: bz }
+      }
+      return { x: bx + 0.5, y: baseY, z: bz + 0.5, bx, by: baseY, bz, oreX: bx, oreY: baseY, oreZ: bz }
+    }
+
+    const queuePickupSpot = (tx, ty, tz, refPos) => {
+      const spot = computePickupSpot(tx, ty, tz, refPos)
+      const dup = companion.tpMinePickupQueue.some(q => q.bx === spot.bx && q.by === spot.by && q.bz === spot.bz)
+      if (!dup) companion.tpMinePickupQueue.push(spot)
+      companion.tpMineLastPickupPos = spot
+      companion.tpMinePickupUntil = now + (spot.clearBeforePickup ? 3800 : 2200)
+    }
+
+    const findNextVeinOre = (fromPos, originOre, patterns, skipKeys) => {
+      if (!originOre) return null
+      let best = null
+      let bestDist = Infinity
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dz = -2; dz <= 2; dz++) {
+            if (dx === 0 && dy === 0 && dz === 0) continue
+            const nx = originOre.x + dx
+            const ny = originOre.y + dy
+            const nz = originOre.z + dz
+            const key = nx + ',' + ny + ',' + nz
+            if (skipKeys && skipKeys.has(key)) continue
+            const claimed = squadClaimedOres.get(key)
+            if (claimed && claimed.account !== account && now < claimed.until) continue
+            const info = world.getBlockInfo(nx, ny, nz)
+            if (!info || !info.solid || !patterns.has(info.name)) continue
+            if (world.isHazardAround(nx, ny, nz)) continue
+            const dFromOrigin = Math.hypot(dx, dy, dz)
+            const dFromBot = Math.hypot((nx + 0.5) - fromPos.x, (ny + 0.5) - (fromPos.y + EYE_HEIGHT), (nz + 0.5) - fromPos.z)
+            if (dFromOrigin > 2.6 || dFromBot > 4.2) continue
+            if (dFromBot < bestDist) {
+              bestDist = dFromBot
+              best = { key, x: nx, y: ny, z: nz, name: info.name, stateId: info.stateId || 0, dist: dFromBot }
+            }
+          }
+        }
+      }
+      return best
+    }
+
+    // 0. Prioridad maxima GLOBAL (incluso con tpMine desactivado, combate o entrega): anti-asfixia incondicional
+    const runAntiSuffocation = () => {
+      const rawSolidHit = world.isReady ? findSuffocatingBlock(pos, preMergedSkipKeys, true) : null
+      if (!rawSolidHit) {
+        companion.tpMineSolidSince = 0
+        if (companion.isSuffocatingNow) {
+          companion.isSuffocatingNow = false
+          if (!companion.tpMine && companion.walkTarget && companion.walkTarget.tpMineHold) {
+            companion.walkTarget = null
+          }
+        }
+        if (world.isReady && world.isPassableColumn(pos.x, pos.y + 0.1, pos.z) &&
+          world.hasFloorBelow(pos.x, pos.y, pos.z) === true && !world.isHazardAround(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z))) {
+          companion.tpMineLastSafePos = { x: pos.x, y: pos.y, z: pos.z }
+        }
+        return false
+      }
+
+      companion.isSuffocatingNow = true
+      if (!companion.tpMineSolidSince) companion.tpMineSolidSince = now
+      if (companion.eatingUntil && now < companion.eatingUntil) finishEating(true)
+
+      const curTargetPre = companion.tpMineTarget
+      const solidAge = now - companion.tpMineSolidSince
+      if (rawSolidHit.isEdgeClip && solidAge < 350 && (!companion.tpMineLastSetbackAt || now - companion.tpMineLastSetbackAt > 600)) {
+        const cellCx = Math.floor(pos.x) + 0.5
+        const cellCz = Math.floor(pos.z) + 0.5
+        companion.walkTarget = { x: cellCx, y: pos.y, z: cellCz, tpMine: true, tpMineHold: true }
+        companion.tpMineState = 'suffocating'
+        state.lastAction = 'Anti-Asfixia: Centrando columna libre'
+        return true
+      }
+
+      const nearPocket = world.findNearestOpenPocket(pos, 3)
+      const hopLimit = Math.max(1.5, Number(companion.tpMineTpHop) || 3)
+      const forcedDigActive = !companion.disabler && now < (companion.tpMineForceDigUntil || 0)
+      const canEscapeTp = canDirectTp &&
+        !forcedDigActive &&
+        now >= (companion.tpMineEscapeRetryCooldownUntil || 0) &&
+        (now - (companion.tpMineLastEscapeAt || 0) >= 1800)
+
+      if (nearPocket && nearPocket.dist <= 2.4 && isDirectStepClear(pos, nearPocket) &&
+        (!companion.tpMineBreakJob || rawSolidHit.isProtectedOrHard)) {
+        companion.walkTarget = {
+          x: nearPocket.x,
+          y: nearPocket.y,
+          z: nearPocket.z,
+          tpMine: true,
+          tpMineDirect: false,
+          tpMineHold: true
+        }
+        companion.tpMineState = 'suffocating'
+        state.lastAction = 'Anti-Asfixia: Saliendo a hueco abierto'
+        return true
+      }
+
+      if ((rawSolidHit.isProtectedOrHard || solidAge >= 1800) &&
+        nearPocket && canEscapeTp && nearPocket.dist <= hopLimit) {
+        companion.tpMineLastEscapeAt = now
+        companion.tpMineTpCooldownUntil = 0
+        companion.walkTarget = {
+          x: nearPocket.x,
+          y: nearPocket.y,
+          z: nearPocket.z,
+          tpMine: true,
+          tpMineDirect: true,
+          tpMineCentering: true,
+          tpMineHold: true
+        }
+        companion.tpMineState = 'suffocating'
+        state.lastAction = 'Anti-Asfixia: Escape seguro (' + (rawSolidHit.name || 'bloque') + ')'
+        addLog('info', 'Anti-Asfixia: Escape a hueco cercano (' + Math.round(nearPocket.x) + ',' + Math.round(nearPocket.y) + ',' + Math.round(nearPocket.z) + ')')
+        return true
+      }
+
+      companion.walkTarget = { x: pos.x, y: pos.y, z: pos.z, tpMine: true, tpMineHold: true }
+      companion.tpMineState = 'suffocating'
+      state.lastAction = 'Anti-Asfixia: Picando ' + (rawSolidHit.name || 'bloque')
+      autoSelectPickaxe()
+      const isTargetOre = !!(companion.tpMine && curTargetPre &&
+        curTargetPre.x === rawSolidHit.x && curTargetPre.y === rawSolidHit.y && curTargetPre.z === rawSolidHit.z)
+      const sufRes = tickBlockBreak(rawSolidHit, isTargetOre, { allowNearHazard: true, suffocating: true })
+      if (sufRes === 'done') {
+        companion.tpMineProtectedHits = 0
+        companion.tpMineSolidSince = 0
+        companion.stallMs = 0
+        companion.isSuffocatingNow = false
+        if (isTargetOre) {
+          companion.tpMineMinedCount += 1
+          queuePickupSpot(rawSolidHit.x, rawSolidHit.y, rawSolidHit.z, pos)
+          companion.tpMineSkipUntil.set(curTargetPre.key, now + 6000)
+          const patterns = world.expandOrePatterns(companion.tpMineOres)
+          const nextVein = findNextVeinOre(pos, curTargetPre, patterns, buildMergedSkipKeys())
+          if (nextVein) {
+            companion.tpMineTarget = nextVein
+            claimOreKey(nextVein.key)
+          } else {
+            releaseMyOreClaims()
+            companion.tpMineTarget = null
+            companion.tpMineStandTarget = null
+          }
+          addLog('info', 'Minado ' + rawSolidHit.name + ' (total sesion: ' + companion.tpMineMinedCount + ')')
+        }
+      } else if (sufRes === 'protected') {
+        handleProtectedBlock(rawSolidHit.x, rawSolidHit.y, rawSolidHit.z, isTargetOre, rawSolidHit.name, { suffocating: true })
+      }
+      return true
+    }
+
+    if (runAntiSuffocation()) return
 
     if (companion.dropAllRequested) {
       abortBreakJob()
@@ -6772,104 +7276,7 @@ function createBot (opts = {}) {
       return
     }
 
-    const now = Date.now()
     companion.tpMineUnsupportedLogged = false
-    const canDirectTp = canUseTpMineDirect(now)
-
-    const computePickupSpot = (tx, ty, tz, refPos) => {
-      const bx = Math.floor(tx)
-      const bz = Math.floor(tz)
-      const baseY = Math.floor(ty)
-      const oreAbove = world.getBlockInfo(bx, baseY + 1, bz)
-      const oreBelow = world.getBlockInfo(bx, baseY - 1, bz)
-      const oreAboveSolid = !!(oreAbove && oreAbove.solid)
-      const oreBelowSolid = !!(oreBelow && oreBelow.solid)
-
-      // 1. Estilo Paradox: poner la cabeza justo en el hueco recien minado (pies en baseY - 1, cabeza en baseY)
-      if (!world.isHazardAt(bx + 0.5, baseY - 1, bz + 0.5) && !world.isHazardAt(bx + 0.5, baseY, bz + 0.5)) {
-        const holeFeetClear = !oreBelowSolid && world.isPassableColumn(bx + 0.5, baseY - 1, bz + 0.5)
-        const holeFloorOk = world.hasFloorBelow(bx + 0.5, baseY - 1, bz + 0.5) === true ||
-          world.hasSafeGroundWithin(bx + 0.5, baseY - 1, bz + 0.5, 1.5) === true
-        if (holeFeetClear && holeFloorOk) {
-          return { x: bx + 0.5, y: baseY - 1, z: bz + 0.5, bx, by: baseY - 1, bz, oreX: bx, oreY: baseY, oreZ: bz, headInHole: true }
-        }
-      }
-
-      // 2. Si arriba (baseY + 1) ya es aire y hay piso seguro, entrar a baseY sin picar de mas
-      if (!oreAboveSolid &&
-        !world.isHazardAt(bx + 0.5, baseY, bz + 0.5) &&
-        !world.isHazardAt(bx + 0.5, baseY + 1, bz + 0.5) &&
-        world.isPassableColumn(bx + 0.5, baseY, bz + 0.5) &&
-        (world.hasFloorBelow(bx + 0.5, baseY, bz + 0.5) === true || world.hasSafeGroundWithin(bx + 0.5, baseY, bz + 0.5, 1.5) === true)) {
-        return { x: bx + 0.5, y: baseY, z: bz + 0.5, bx, by: baseY, bz, oreX: bx, oreY: baseY, oreZ: bz, headInHole: false }
-      }
-
-      // 3. Si hay techo solido arriba del mineral, despejar primero baseY - 1 para meter la cabeza en (bx, baseY, bz) sin bajar vida
-      if (oreBelowSolid &&
-        isBreakableTunnelBlock(oreBelow) &&
-        !world.isHazardAt(bx + 0.5, baseY - 1, bz + 0.5) &&
-        !world.isHazardAround(bx, baseY - 1, bz) &&
-        world.hasFloorBelow(bx + 0.5, baseY - 1, bz + 0.5) === true) {
-        return {
-          x: bx + 0.5,
-          y: baseY - 1,
-          z: bz + 0.5,
-          bx,
-          by: baseY - 1,
-          bz,
-          oreX: bx,
-          oreY: baseY,
-          oreZ: bz,
-          headInHole: true,
-          clearBeforePickup: { x: bx, y: baseY - 1, z: bz }
-        }
-      }
-
-      // 4. Si debajo de baseY - 1 no hay piso seguro, despejar cabeza (baseY + 1) primero antes de entrar a baseY
-      if (oreAboveSolid &&
-        isBreakableTunnelBlock(oreAbove) &&
-        !world.isHazardAt(bx + 0.5, baseY + 1, bz + 0.5) &&
-        !world.isHazardAround(bx, baseY + 1, bz) &&
-        world.hasFloorBelow(bx + 0.5, baseY, bz + 0.5) === true) {
-        return {
-          x: bx + 0.5,
-          y: baseY,
-          z: bz + 0.5,
-          bx,
-          by: baseY,
-          bz,
-          oreX: bx,
-          oreY: baseY,
-          oreZ: bz,
-          headInHole: false,
-          clearBeforePickup: { x: bx, y: baseY + 1, z: bz }
-        }
-      }
-
-      for (const dy of [-2, -3]) {
-        const py = baseY + dy
-        if (world.isHazardAt(bx + 0.5, py, bz + 0.5)) continue
-        if (world.isPassableColumn(bx + 0.5, py, bz + 0.5) && world.hasFloorBelow(bx + 0.5, py, bz + 0.5) === true) {
-          return { x: bx + 0.5, y: py, z: bz + 0.5, bx, by: py, bz, oreX: bx, oreY: baseY, oreZ: bz }
-        }
-      }
-      const nearSafe = world.findSafeStandPosNearBlock(bx, baseY, bz, refPos)
-      if (nearSafe) {
-        return { x: nearSafe.x, y: nearSafe.y, z: nearSafe.z, bx: Math.floor(nearSafe.x), by: Math.floor(nearSafe.y), bz: Math.floor(nearSafe.z), oreX: bx, oreY: baseY, oreZ: bz }
-      }
-      if (refPos) {
-        return { x: refPos.x, y: refPos.y, z: refPos.z, bx: Math.floor(refPos.x), by: Math.floor(refPos.y), bz: Math.floor(refPos.z), oreX: bx, oreY: baseY, oreZ: bz }
-      }
-      return { x: bx + 0.5, y: baseY, z: bz + 0.5, bx, by: baseY, bz, oreX: bx, oreY: baseY, oreZ: bz }
-    }
-
-    const queuePickupSpot = (tx, ty, tz, refPos) => {
-      const spot = computePickupSpot(tx, ty, tz, refPos)
-      const dup = companion.tpMinePickupQueue.some(q => q.bx === spot.bx && q.by === spot.by && q.bz === spot.bz)
-      if (!dup) companion.tpMinePickupQueue.push(spot)
-      companion.tpMineLastPickupPos = spot
-      companion.tpMinePickupUntil = now + (spot.clearBeforePickup ? 3800 : 2200)
-    }
 
     const pickMineStandCell = (ox, oy, oz, fromPos, skipKeys) => {
       const bx = Math.floor(ox)
@@ -6879,9 +7286,13 @@ function createBot (opts = {}) {
       const nearOpen = world.findSafeStandPosNearBlock(bx, by, bz, ref)
       if (nearOpen) {
         const nd = Math.hypot((bx + 0.5) - nearOpen.x, (by + 0.5) - (nearOpen.y + EYE_HEIGHT), (bz + 0.5) - nearOpen.z)
-        if (nd <= 2.35 && world.hasLineOfSight({ x: nearOpen.x, y: nearOpen.y, z: nearOpen.z }, { x: bx + 0.5, y: by + 0.5, z: bz + 0.5 })) {
+        if (nd <= 4.3 && world.hasLineOfSight({ x: nearOpen.x, y: nearOpen.y, z: nearOpen.z }, { x: bx + 0.5, y: by + 0.5, z: bz + 0.5 })) {
           return { x: nearOpen.x, y: nearOpen.y, z: nearOpen.z, bx: Math.floor(nearOpen.x), by: Math.floor(nearOpen.y), bz: Math.floor(nearOpen.z) }
         }
+      }
+      let hasAnyPickaxe = false
+      for (const [si, it] of companion.inventory) {
+        if (si <= 35 && it && it.network_id && pickaxeScore(it) > 0) { hasAnyPickaxe = true; break }
       }
       const offsets = [
         [0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0],
@@ -6904,6 +7315,7 @@ function createBot (opts = {}) {
         if (feetB && feetB.solid && !isBreakableTunnelBlock(feetB)) continue
         if (headB && headB.solid && !isBreakableTunnelBlock(headB)) continue
         const blocksToClear = (feetB && feetB.solid ? 1 : 0) + (headB && headB.solid ? 1 : 0)
+        if (!hasAnyPickaxe && blocksToClear > 0) continue
         const hasFloor = world.hasFloorBelow(sx + 0.5, sy, sz + 0.5) === true ? 0 : 2.5
         const yPenalty = (dy === 0 || dy === -1) ? 0 : 1.5
         const dBot = Math.hypot((sx + 0.5) - ref.x, sy - ref.y, (sz + 0.5) - ref.z)
@@ -6918,132 +7330,6 @@ function createBot (opts = {}) {
         return { x: nearOpen.x, y: nearOpen.y, z: nearOpen.z, bx: Math.floor(nearOpen.x), by: Math.floor(nearOpen.y), bz: Math.floor(nearOpen.z) }
       }
       return { x: bx + 0.5, y: by + 1, z: bz + 0.5, bx, by: by + 1, bz }
-    }
-
-    const findNextVeinOre = (fromPos, originOre, patterns, skipKeys) => {
-      if (!originOre) return null
-      let best = null
-      let bestDist = Infinity
-      for (let dx = -2; dx <= 2; dx++) {
-        for (let dy = -2; dy <= 2; dy++) {
-          for (let dz = -2; dz <= 2; dz++) {
-            if (dx === 0 && dy === 0 && dz === 0) continue
-            const nx = originOre.x + dx
-            const ny = originOre.y + dy
-            const nz = originOre.z + dz
-            const key = nx + ',' + ny + ',' + nz
-            if (skipKeys && skipKeys.has(key)) continue
-            const claimed = squadClaimedOres.get(key)
-            if (claimed && claimed.account !== account && now < claimed.until) continue
-            const info = world.getBlockInfo(nx, ny, nz)
-            if (!info || !info.solid || !patterns.has(info.name)) continue
-            if (world.isHazardAround(nx, ny, nz)) continue
-            const dFromOrigin = Math.hypot(dx, dy, dz)
-            const dFromBot = Math.hypot((nx + 0.5) - fromPos.x, (ny + 0.5) - (fromPos.y + EYE_HEIGHT), (nz + 0.5) - fromPos.z)
-            if (dFromOrigin > 2.6 || dFromBot > 4.2) continue
-            if (dFromBot < bestDist) {
-              bestDist = dFromBot
-              best = { key, x: nx, y: ny, z: nz, name: info.name, stateId: info.stateId || 0, dist: dFromBot }
-            }
-          }
-        }
-      }
-      return best
-    }
-
-    if (now - companion.tpMineLastSubchunkAt > 1800) {
-      companion.tpMineLastSubchunkAt = now
-      requestNearbySubchunks(client, true)
-    }
-
-    if (!world.isReady) world.verifyAt(pos)
-
-    // 0. Prioridad maxima (ANTES de comer o combatir): limpiar asfixia o escapar de bloque irrompible/protegido
-    for (const [k, exp] of companion.tpMineSkipUntil) {
-      if (now >= exp) companion.tpMineSkipUntil.delete(k)
-    }
-    const preMergedSkipKeys = buildMergedSkipKeys()
-    const curTargetPre = companion.tpMineTarget
-    const curStandPre = companion.tpMineStandTarget
-    const rawSolidHit = world.isReady ? findSuffocatingBlock(pos, preMergedSkipKeys, true) : null
-    if (rawSolidHit) {
-      if (!companion.tpMineSolidSince) companion.tpMineSolidSince = now
-    } else {
-      companion.tpMineSolidSince = 0
-    }
-    if (!rawSolidHit && world.isReady && world.isPassableColumn(pos.x, pos.y + 0.1, pos.z) &&
-      world.hasFloorBelow(pos.x, pos.y, pos.z) === true && !world.isHazardAround(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z))) {
-      companion.tpMineLastSafePos = { x: pos.x, y: pos.y, z: pos.z }
-    }
-
-    const standDistPre = curStandPre ? Math.hypot(curStandPre.x - pos.x, curStandPre.y - pos.y, curStandPre.z - pos.z) : 999
-    const stuckInSolid = !!(companion.tpMineSolidSince && (now - companion.tpMineSolidSince >= 250))
-    const recentHurtOrCorrection = ((now - (companion.lastHurtAt || 0)) <= 2500) || ((now - (companion.lastCorrectionAt || 0)) <= 1200)
-    const activelyHoppingToStand = !!(
-      canDirectTp &&
-      companion.tpMineState === 'moving' &&
-      companion.walkTarget &&
-      companion.walkTarget.tpMineDirect &&
-      curStandPre &&
-      standDistPre > 1.25 &&
-      !stuckInSolid &&
-      !recentHurtOrCorrection
-    )
-    const suffocating = (!activelyHoppingToStand && world.isReady) ? rawSolidHit : null
-    if (suffocating) {
-      if (companion.eatingUntil && now < companion.eatingUntil) finishEating(true)
-      if (suffocating.isProtectedOrHard) {
-        const safeExit = world.findSafeStandPosNearBlock(suffocating.x, suffocating.y, suffocating.z, pos) || companion.tpMineLastSafePos
-        if (safeExit) {
-          companion.tpMineTpCooldownUntil = 0
-          companion.walkTarget = {
-            x: safeExit.x,
-            y: safeExit.y,
-            z: safeExit.z,
-            tpMine: true,
-            tpMineDirect: canDirectTp,
-            tpMineCentering: true,
-            tpMineHold: true
-          }
-          companion.tpMineState = 'suffocating'
-          state.lastAction = 'TP-Mine: Escapando de ' + (suffocating.name || 'bloque solido')
-          return
-        }
-      }
-      const cellCx = Math.floor(pos.x) + 0.5
-      const cellCz = Math.floor(pos.z) + 0.5
-      const holdX = suffocating.x !== Math.floor(pos.x) ? cellCx : pos.x
-      const holdZ = suffocating.z !== Math.floor(pos.z) ? cellCz : pos.z
-      companion.walkTarget = { x: holdX, y: pos.y, z: holdZ, tpMine: true, tpMineCentering: true, tpMineHold: true }
-      companion.tpMineState = 'suffocating'
-      state.lastAction = 'TP-Mine: Quitando asfixia (' + suffocating.name + ')'
-      const curTarget = curTargetPre
-      const isTargetOre = !!(curTarget && curTarget.x === suffocating.x && curTarget.y === suffocating.y && curTarget.z === suffocating.z)
-      const sufRes = tickBlockBreak(suffocating, isTargetOre, { allowNearHazard: true, suffocating: true })
-      if (sufRes === 'done') {
-        companion.tpMineProtectedHits = 0
-        companion.tpMineSolidSince = 0
-        companion.stallMs = 0
-        if (isTargetOre) {
-          companion.tpMineMinedCount += 1
-          queuePickupSpot(suffocating.x, suffocating.y, suffocating.z, pos)
-          companion.tpMineSkipUntil.set(curTarget.key, now + 6000)
-          const patterns = world.expandOrePatterns(companion.tpMineOres)
-          const nextVein = findNextVeinOre(pos, curTarget, patterns, buildMergedSkipKeys())
-          if (nextVein) {
-            companion.tpMineTarget = nextVein
-            claimOreKey(nextVein.key)
-          } else {
-            releaseMyOreClaims()
-            companion.tpMineTarget = null
-            companion.tpMineStandTarget = null
-          }
-          addLog('info', 'Minado ' + suffocating.name + ' (total sesion: ' + companion.tpMineMinedCount + ')')
-        }
-      } else if (sufRes === 'protected') {
-        handleProtectedBlock(suffocating.x, suffocating.y, suffocating.z, isTargetOre, suffocating.name)
-      }
-      return
     }
 
     // Prioriza defensa/combate si hay atacante activo o mob hostil atacando durante TP-Mine, luego vuelve a minar
@@ -7073,6 +7359,11 @@ function createBot (opts = {}) {
     }
 
     autoSelectPickaxe()
+
+    if (!companion.tpMineBreakJob && companion.tpMineCooldownUntil && now < companion.tpMineCooldownUntil) {
+      companion.walkTarget = { x: pos.x, y: pos.y, z: pos.z, tpMine: true, tpMineHold: true }
+      return
+    }
 
     // 2. Limpieza autonoma de basura (piedra, tierra, grava, etc.) cuando se llena el inventario o acumula > 24 bloques basura
     const drops = countMinedDrops()
@@ -7254,7 +7545,23 @@ function createBot (opts = {}) {
 
     const mergedSkipKeys = preMergedSkipKeys
 
-    // 5. Validar objetivo actual o buscar el mineral mas cercano (sin chocar con el otro bot)
+    const takeNextQueuedVeinOre = (patterns, skipKeys) => {
+      while (companion.tpMineVeinQueue.length > 0) {
+        const cand = companion.tpMineVeinQueue.shift()
+        if (!cand) continue
+        if (skipKeys && skipKeys.has(cand.key)) continue
+        const claimed = squadClaimedOres.get(cand.key)
+        if (claimed && claimed.account !== account && now < claimed.until) continue
+        const info = world.getBlockInfo(cand.x, cand.y, cand.z)
+        if (!info || !info.solid || !patterns.has(info.name)) continue
+        if (world.isHazardAround(cand.x, cand.y, cand.z)) continue
+        cand.dist = Math.hypot((cand.x + 0.5) - pos.x, (cand.y + 0.5) - (pos.y + EYE_HEIGHT), (cand.z + 0.5) - pos.z)
+        return cand
+      }
+      return null
+    }
+
+    // 5. Validar objetivo actual o buscar la mejor veta (Paradox vein clustering)
     let target = companion.tpMineTarget
     if (target) {
       const claimedBy = squadClaimedOres.get(target.key)
@@ -7273,10 +7580,12 @@ function createBot (opts = {}) {
           companion.tpMineMinedCount += 1
           queuePickupSpot(target.x, target.y, target.z, pos)
           companion.tpMineSkipUntil.set(target.key, now + 6000)
-          const nextVein = findNextVeinOre(pos, target, patterns, buildMergedSkipKeys())
+          const skNow = buildMergedSkipKeys()
+          const nextVein = findNextVeinOre(pos, target, patterns, skNow) || takeNextQueuedVeinOre(patterns, skNow)
           if (nextVein) {
             abortBreakJob()
             companion.tpMineTarget = nextVein
+            companion.tpMineStandTarget = pickMineStandCell(nextVein.x, nextVein.y, nextVein.z, pos, skNow)
             companion.tpMineMoveStartedAt = now
             companion.tpMineBestDist = nextVein.dist || 9999
             claimOreKey(nextVein.key)
@@ -7286,6 +7595,7 @@ function createBot (opts = {}) {
             releaseMyOreClaims()
             companion.tpMineTarget = null
             companion.tpMineStandTarget = null
+            companion.tpMineVeinQueue = []
             target = null
             if (companion.tpMinePickupQueue.length > 0) return
           }
@@ -7301,15 +7611,17 @@ function createBot (opts = {}) {
 
     if (!target) {
       const escapingSpawn = now < (companion.tpMineEscapingProtectionUntil || 0)
-      const ores = escapingSpawn
-        ? []
-        : world.findNearestOres(
-            pos,
-            companion.tpMineOres,
-            Math.max(12, Math.min(80, Number(companion.tpMineRadius) || 48)),
-            mergedSkipKeys,
-            8
-          )
+      const searchRadius = Math.max(12, Math.min(80, Number(companion.tpMineRadius) || 48))
+      const bestVeinPack = escapingSpawn
+        ? null
+        : (typeof world.findBestVein === 'function'
+            ? world.findBestVein(pos, companion.tpMineOres, searchRadius, mergedSkipKeys, 1)
+            : null)
+      const ores = bestVeinPack && bestVeinPack.firstOre
+        ? bestVeinPack.vein
+        : (escapingSpawn
+            ? []
+            : world.findNearestOres(pos, companion.tpMineOres, searchRadius, mergedSkipKeys, 8))
       if (!ores.length) {
         if (!escapingSpawn && !world.hasDeepSectionsAt(pos.x, pos.z) && world.subchunkCount < 180) {
           companion.tpMineState = 'scanning'
@@ -7339,20 +7651,20 @@ function createBot (opts = {}) {
           companion.requestedSubchunks.clear()
           requestNearbySubchunks(client, true)
         }
-        if (canDirectTp && companion.botHealth > 14) {
+        if (canDirectTp && companion.botHealth > 6 && !world.isHazardAround(Math.floor(exp.x), Math.floor(exp.y), Math.floor(exp.z))) {
           companion.walkTarget = { x: exp.x, y: exp.y, z: exp.z, tpMine: true, tpMineDirect: true, tpMineHold: true }
           companion.lookTarget = { x: exp.x, y: exp.y + 0.5, z: exp.z, eyeOffset: 0 }
           companion.tpMineState = 'exploring'
-          state.lastAction = 'TP-Mine: TP en pasos a zona nueva (' + expDist.toFixed(0) + 'b)'
+          state.lastAction = 'TP-Mine: TP directo a zona nueva (' + expDist.toFixed(0) + 'b)'
           return
         }
         const obstacle = findObstructingBlockToward(pos, exp, mergedSkipKeys)
         if (obstacle && !obstacle.blockedProtected) {
-          companion.walkTarget = null
+          companion.walkTarget = { x: pos.x, y: pos.y, z: pos.z, tpMine: true, tpMineHold: true }
           companion.tpMineState = 'exploring'
           state.lastAction = 'TP-Mine: Explorando/tunelando (' + obstacle.name + ')'
           const expBreakRes = tickBlockBreak(obstacle, false)
-          if (expBreakRes === 'done') { companion.tpMineProtectedHits = 0; companion.stallMs = 0 }
+          if (expBreakRes === 'done') { companion.tpMineProtectedHits = 0; companion.tpMinePathBlockedAt = 0; companion.stallMs = 0 }
           else if (expBreakRes === 'protected') handleProtectedBlock(obstacle.x, obstacle.y, obstacle.z, false, obstacle.name)
           return
         }
@@ -7373,12 +7685,13 @@ function createBot (opts = {}) {
       }
       companion.tpMineExploreTarget = null
       target = ores[0]
+      companion.tpMineVeinQueue = bestVeinPack ? ores.slice(1) : []
       companion.tpMineTarget = target
       companion.tpMineStandTarget = pickMineStandCell(target.x, target.y, target.z, pos, mergedSkipKeys)
       companion.tpMineMoveStartedAt = now
       companion.tpMineBestDist = target.dist || 9999
       claimOreKey(target.key)
-      addLog('info', 'TP-Mine: Objetivo ' + target.name + ' en (' + target.x + ', ' + target.y + ', ' + target.z + ') a ' + target.dist.toFixed(1) + 'b')
+      addLog('info', 'TP-Mine: Veta ' + target.name + (bestVeinPack ? (' (' + bestVeinPack.veinSize + ' menas)') : '') + ' en (' + target.x + ', ' + target.y + ', ' + target.z + ') a ' + target.dist.toFixed(1) + 'b')
     }
 
     // 6. Ir en pasos TP de 2-4b directo a la celda adyacente; al llegar: despejar cabeza -> pies -> mena -> cadena de veta
@@ -7395,8 +7708,8 @@ function createBot (opts = {}) {
     }
 
     const oreHasLos = world.hasLineOfSight(pos, { x: target.x + 0.5, y: target.y + 0.5, z: target.z + 0.5 })
-    const arrivedAtStand = distToStandXZ <= 0.34 && distToStandY <= 0.45
-    const closeAndClear = distToOre <= 2.35 && oreHasLos && world.isPassableColumn(pos.x, pos.y, pos.z)
+    const arrivedAtStand = distToStandXZ <= 0.42 && distToStandY <= 0.65
+    const closeAndClear = distToOre <= 3.2 && oreHasLos && world.isPassableColumn(pos.x, pos.y, pos.z)
 
     if ((arrivedAtStand || closeAndClear) && !world.isHazardAround(target.x, target.y, target.z)) {
       const candidateHold = closeAndClear && !arrivedAtStand
@@ -7497,7 +7810,12 @@ function createBot (opts = {}) {
         return
       }
 
-      // Minar diamante objetivo
+      // Minar diamante objetivo (con holdMiningLook durante MINE_COOLDOWN_MS entre bloques de veta)
+      companion.lookTarget = { x: target.x + 0.5, y: target.y + 0.5, z: target.z + 0.5, eyeOffset: 0 }
+      if (!companion.tpMineBreakJob && companion.tpMineCooldownUntil && now < companion.tpMineCooldownUntil) {
+        state.lastAction = 'TP-Mine: Apuntando siguiente mena (' + target.name + ')'
+        return
+      }
       companion.tpMineState = 'mining'
       state.lastAction = 'TP-Mine: Minando ' + target.name + ' (' + target.x + ',' + target.y + ',' + target.z + ')'
       const res = tickBlockBreak(target, true)
@@ -7508,7 +7826,7 @@ function createBot (opts = {}) {
         companion.tpMineSkipUntil.set(target.key, now + 6000)
         addLog('info', 'Minado ' + target.name + ' (total sesion: ' + companion.tpMineMinedCount + ')')
         const nextSkipKeys = buildMergedSkipKeys()
-        const nextVein = findNextVeinOre(pos, target, orePatternsNow, nextSkipKeys)
+        const nextVein = findNextVeinOre(pos, target, orePatternsNow, nextSkipKeys) || takeNextQueuedVeinOre(orePatternsNow, nextSkipKeys)
         if (nextVein) {
           companion.tpMineTarget = nextVein
           companion.tpMineStandTarget = pickMineStandCell(nextVein.x, nextVein.y, nextVein.z, pos, nextSkipKeys)
@@ -7519,6 +7837,7 @@ function createBot (opts = {}) {
           releaseMyOreClaims()
           companion.tpMineTarget = null
           companion.tpMineStandTarget = null
+          companion.tpMineVeinQueue = []
         }
       } else if (res === 'protected') {
         handleProtectedBlock(target.x, target.y, target.z, true, target.name)
@@ -7541,68 +7860,48 @@ function createBot (opts = {}) {
       return
     }
 
-    // Pre-despeje Paradox ANTES de acercarse/hacer TP al standSpot: cabeza -> pies desde posicion segura afuera
+    // Pre-despeje de standSpot cuando esta dentro del alcance para no entrar a bloque solido
     const standIsOpen = world.isPassableColumn(standSpot.x, standSpot.y, standSpot.z)
     const dStandHead = Math.hypot((standSpot.bx + 0.5) - pos.x, (standSpot.by + 1.5) - (pos.y + EYE_HEIGHT), (standSpot.bz + 0.5) - pos.z)
     const dStandFeet = Math.hypot((standSpot.bx + 0.5) - pos.x, (standSpot.by + 0.5) - (pos.y + EYE_HEIGHT), (standSpot.bz + 0.5) - pos.z)
-    if (!standIsOpen && dStandHead <= 4.8 && dStandFeet <= 4.8) {
+    if (!standIsOpen && dStandHead <= 4.6 && dStandFeet <= 4.6) {
       const prePatterns = world.expandOrePatterns(companion.tpMineOres)
       const preHead = world.getBlockInfo(standSpot.bx, standSpot.by + 1, standSpot.bz)
       const preHeadKey = preHead ? (preHead.x + ',' + preHead.y + ',' + preHead.z) : ''
       if (preHead && preHead.solid && (!mergedSkipKeys || !mergedSkipKeys.has(preHeadKey)) && isBreakableTunnelBlock(preHead) && !(preHead.x === target.x && preHead.y === target.y && preHead.z === target.z)) {
-        const frontBlock = findDirectObstructionBetween(
-          { x: pos.x, y: pos.y + EYE_HEIGHT, z: pos.z },
-          { x: preHead.x + 0.5, y: preHead.y + 0.5, z: preHead.z + 0.5 },
-          mergedSkipKeys,
-          preHead
-        )
-        const preBreakBlock = (frontBlock && !frontBlock.blockedProtected) ? frontBlock : preHead
-        const preIsOre = prePatterns.has(preBreakBlock.name)
-        const preBreakKey = preBreakBlock.x + ',' + preBreakBlock.y + ',' + preBreakBlock.z
         companion.walkTarget = { x: pos.x, y: pos.y, z: pos.z, tpMine: true, tpMineHold: true }
         companion.tpMineState = 'mining'
-        state.lastAction = frontBlock
-          ? ('TP-Mine: Abriendo pared (' + preBreakBlock.name + ') antes de TP')
-          : ('TP-Mine: Despejando cabeza antes de TP (' + preBreakBlock.name + ')')
-        const phRes = tickBlockBreak(preBreakBlock, preIsOre, { allowNearHazard: true })
+        const preHeadOre = prePatterns.has(preHead.name)
+        state.lastAction = 'TP-Mine: Despejando cabeza antes de TP (' + preHead.name + ')'
+        const phRes = tickBlockBreak(preHead, preHeadOre, { allowNearHazard: true })
         if (phRes === 'done') {
           companion.tpMineProtectedHits = 0
           companion.tpMineMoveStartedAt = now
-          if (preIsOre) {
+          if (preHeadOre) {
             companion.tpMineMinedCount += 1
-            queuePickupSpot(preBreakBlock.x, preBreakBlock.y, preBreakBlock.z, pos)
-            companion.tpMineSkipUntil.set(preBreakKey, now + 6000)
+            queuePickupSpot(preHead.x, preHead.y, preHead.z, pos)
+            companion.tpMineSkipUntil.set(preHeadKey, now + 6000)
           }
-        } else if (phRes === 'protected') handleProtectedBlock(preBreakBlock.x, preBreakBlock.y, preBreakBlock.z, false, preBreakBlock.name)
+        } else if (phRes === 'protected') handleProtectedBlock(preHead.x, preHead.y, preHead.z, false, preHead.name)
         return
       }
       const preFeet = world.getBlockInfo(standSpot.bx, standSpot.by, standSpot.bz)
       const preFeetKey = preFeet ? (preFeet.x + ',' + preFeet.y + ',' + preFeet.z) : ''
       if (preFeet && preFeet.solid && (!mergedSkipKeys || !mergedSkipKeys.has(preFeetKey)) && isBreakableTunnelBlock(preFeet) && !(preFeet.x === target.x && preFeet.y === target.y && preFeet.z === target.z)) {
-        const frontBlock = findDirectObstructionBetween(
-          { x: pos.x, y: pos.y + EYE_HEIGHT, z: pos.z },
-          { x: preFeet.x + 0.5, y: preFeet.y + 0.5, z: preFeet.z + 0.5 },
-          mergedSkipKeys,
-          preFeet
-        )
-        const preBreakBlock = (frontBlock && !frontBlock.blockedProtected) ? frontBlock : preFeet
-        const preIsOre = prePatterns.has(preBreakBlock.name)
-        const preBreakKey = preBreakBlock.x + ',' + preBreakBlock.y + ',' + preBreakBlock.z
         companion.walkTarget = { x: pos.x, y: pos.y, z: pos.z, tpMine: true, tpMineHold: true }
         companion.tpMineState = 'mining'
-        state.lastAction = frontBlock
-          ? ('TP-Mine: Abriendo pared (' + preBreakBlock.name + ') antes de TP')
-          : ('TP-Mine: Despejando pies antes de TP (' + preBreakBlock.name + ')')
-        const pfRes = tickBlockBreak(preBreakBlock, preIsOre, { allowNearHazard: true })
+        const preFeetOre = prePatterns.has(preFeet.name)
+        state.lastAction = 'TP-Mine: Despejando pies antes de TP (' + preFeet.name + ')'
+        const pfRes = tickBlockBreak(preFeet, preFeetOre, { allowNearHazard: true })
         if (pfRes === 'done') {
           companion.tpMineProtectedHits = 0
           companion.tpMineMoveStartedAt = now
-          if (preIsOre) {
+          if (preFeetOre) {
             companion.tpMineMinedCount += 1
-            queuePickupSpot(preBreakBlock.x, preBreakBlock.y, preBreakBlock.z, pos)
-            companion.tpMineSkipUntil.set(preBreakKey, now + 6000)
+            queuePickupSpot(preFeet.x, preFeet.y, preFeet.z, pos)
+            companion.tpMineSkipUntil.set(preFeetKey, now + 6000)
           }
-        } else if (pfRes === 'protected') handleProtectedBlock(preBreakBlock.x, preBreakBlock.y, preBreakBlock.z, false, preBreakBlock.name)
+        } else if (pfRes === 'protected') handleProtectedBlock(preFeet.x, preFeet.y, preFeet.z, false, preFeet.name)
         return
       }
       if ((preHead && preHead.solid && !isBreakableTunnelBlock(preHead)) ||
@@ -7613,20 +7912,11 @@ function createBot (opts = {}) {
       }
     }
 
-    const pathBlockedByRock = !!(companion.tpMinePathBlockedAt && (now - companion.tpMinePathBlockedAt) < 1800)
-    const activeJob = companion.tpMineBreakJob
-    const activeJobInfo = (activeJob && pos) ? world.getBlockInfo(activeJob.x, activeJob.y, activeJob.z) : null
-    const activeJobKey = activeJob ? (activeJob.x + ',' + activeJob.y + ',' + activeJob.z) : ''
-    const jobStillValid = !!(
-      activeJob &&
-      activeJobInfo &&
-      activeJobInfo.solid &&
-      isBreakableTunnelBlock(activeJobInfo) &&
-      (!mergedSkipKeys || !mergedSkipKeys.has(activeJobKey)) &&
-      Math.hypot((activeJob.x + 0.5) - pos.x, (activeJob.y + 0.5) - (pos.y + EYE_HEIGHT), (activeJob.z + 0.5) - pos.z) <= 5.2
-    )
-    if (canDirectTp && !pathBlockedByRock && !jobStillValid) {
+    const pathBlockedByRock = false
+    const forcedDigRecovery = !companion.disabler && now < (companion.tpMineForceDigUntil || 0)
+    if (canDirectTp && (!forcedDigRecovery || standIsOpen)) {
       abortBreakJob()
+      companion.tpMinePathBlockedAt = 0
       companion.walkTarget = {
         x: standSpot.x,
         y: standSpot.y,
@@ -7641,17 +7931,14 @@ function createBot (opts = {}) {
       }
       companion.lookTarget = { x: standSpot.x, y: standSpot.y + 0.5, z: standSpot.z, eyeOffset: 0 }
       companion.tpMineState = 'moving'
-      state.lastAction = 'TP-Mine: TP seguro -> ' + target.name + ' (' + distToOre.toFixed(1) + 'b)'
+      state.lastAction = 'TP-Mine: TP directo -> ' + target.name + ' (' + distToOre.toFixed(1) + 'b)'
       return
     }
 
     const distXZToDest = Math.hypot(standSpot.x - pos.x, standSpot.z - pos.z)
     const forceDescend = (standSpot.y - pos.y < -3) && (distXZToDest < 10 || companion.stallMs > 350)
     let obstacle = findObstructingBlockToward(pos, standSpot, mergedSkipKeys, forceDescend)
-    if (!obstacle && jobStillValid) {
-      obstacle = activeJobInfo
-    }
-    if (!obstacle && (pathBlockedByRock || companion.stallMs >= 250 || !world.hasLineOfSight(pos, standSpot))) {
+    if (!obstacle && pathBlockedByRock) {
       const rayDx = standSpot.x - pos.x
       const rayDy = standSpot.y - pos.y
       const rayDz = standSpot.z - pos.z
@@ -7660,12 +7947,11 @@ function createBot (opts = {}) {
         const ux = rayDx / rayDist
         const uy = rayDy / rayDist
         const uz = rayDz / rayDist
-        const yCheckOffsets = rayDy > 0.8 ? [2.05, 1.45, 0.55, 0.15] : [1.45, 0.55, 0.15]
-        for (let sd = 0.4; sd <= Math.min(4.0, rayDist); sd += 0.35) {
+        for (let sd = 1.0; sd <= Math.min(3.5, rayDist); sd += 0.5) {
           const rx = pos.x + ux * sd
           const ry = pos.y + uy * sd
           const rz = pos.z + uz * sd
-          for (const cyOff of yCheckOffsets) {
+          for (const cyOff of [1.2, 0.2]) {
             const b = world.getBlockInfo(rx, ry + cyOff, rz)
             if (!b || !b.solid || (b.x === target.x && b.y === target.y && b.z === target.z)) continue
             const k = b.x + ',' + b.y + ',' + b.z
@@ -7868,7 +8154,7 @@ function createBot (opts = {}) {
     if (cfg.killauraReachSpeed != null) companion.killauraReachSpeed = Math.max(1.0, Math.min(3.5, parseFloat(cfg.killauraReachSpeed) || 1.6))
     if (cfg.killauraReachMode != null) companion.killauraReachMode = Math.max(0, Math.min(2, parseInt(cfg.killauraReachMode, 10) || 0))
     if (cfg.killauraReachRange != null) companion.killauraReachRange = Math.max(5.0, Math.min(14.0, parseFloat(cfg.killauraReachRange) || 10.5))
-    if (cfg.tpMineTpHop != null) companion.tpMineTpHop = Math.max(2, Math.min(4, Number(cfg.tpMineTpHop) || 3))
+    if (cfg.tpMineTpHop != null) companion.tpMineTpHop = Math.max(2, Math.min(6, Number(cfg.tpMineTpHop) || 4.5))
     if (cfg.flyHorizontalSpeed != null) companion.flyHorizontalSpeed = Math.max(0.2, Math.min(11, Number(cfg.flyHorizontalSpeed) || 1.0))
     if (cfg.flyVerticalSpeed != null) companion.flyVerticalSpeed = Math.max(0.2, Math.min(5, Number(cfg.flyVerticalSpeed) || 0.5))
     if (cfg.flyGlide != null) companion.flyGlide = Math.max(-0.75, Math.min(0, Number(cfg.flyGlide) || -0.02))
@@ -9454,6 +9740,7 @@ function createBot (opts = {}) {
       tpMineRadius: companion.tpMineRadius,
       tpMineDeliverThreshold: companion.tpMineDeliverThreshold,
       tpMineState: companion.tpMineState,
+      isSuffocatingNow: !!companion.isSuffocatingNow,
       tpMineMinedCount: companion.tpMineMinedCount,
       tpMineStoredCount: drops.totalCount,
       dropAllRequested: !!companion.dropAllRequested,
