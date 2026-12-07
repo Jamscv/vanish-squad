@@ -727,10 +727,19 @@ function tpMineTick (player) {
     player._tpmineNextScanAt = now + 400
     const ores = world.findNearestOres(pos, oresList, radius, player._tpmineSkipUntil, 32)
     const minVein = Math.max(1, Math.min(64, Number(player._tpmineMinVein) || 1))
+    const stats = world.lastScanStats || {}
+    player._tpmineScanStats = {
+      radius,
+      columns: Number(stats.columns) || 0,
+      sections: Number(stats.sections) || 0,
+      matches: Number(stats.matches) || 0,
+      candidates: Array.isArray(ores) ? ores.length : 0,
+      minVein
+    }
     const found = Array.isArray(ores) ? ores.find(ore => connectedVeinSize(world, ore, patterns, minVein) >= minVein) : null
     if (!found) {
       player._tpmineState = 'scanning'
-      player._tpmineLastAction = `Escaneando menas (${world.chunkCount || 0} chunks)...`
+      player._tpmineLastAction = `Escaneando radio ${radius}b (${player._tpmineScanStats.columns} chunks, ${player._tpmineScanStats.sections} subchunks, ${player._tpmineScanStats.matches} menas)`
       player._tpmineActiveHijack = false
       return
     }

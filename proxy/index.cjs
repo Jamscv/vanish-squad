@@ -84,10 +84,13 @@ function createVanishProxyManager () {
     const world = p._proxyWorld
     const trackedOres = []
     if (world && pos) {
-      try {
-        const ores = world.findNearestOres(pos, p._tpmineOres || ['all'], Math.min(48, p._tpmineRadius || 48), null, 1)
-        if (Array.isArray(ores) && ores[0]) trackedOres.push(ores[0])
-      } catch (_) {}
+      if (p._tpmineTarget) trackedOres.push(p._tpmineTarget)
+      else if (!p._tpmineEnabled && !p._amEnabled) {
+        try {
+          const ores = world.findNearestOres(pos, p._tpmineOres || ['all'], Math.min(48, p._tpmineRadius || 48), null, 1)
+          if (Array.isArray(ores) && ores[0]) trackedOres.push(ores[0])
+        } catch (_) {}
+      }
     }
     const entities = []
     if (p._proxyEntities && pos) {
@@ -154,6 +157,7 @@ function createVanishProxyManager () {
         tpMineMinedCount: p._tpmineMinedCount || 0,
         tpMineLastAction: p._tpmineLastAction || 'Inactivo',
         tpMineTarget: p._tpmineTarget || null,
+        tpMineScanStats: p._tpmineScanStats || world?.lastScanStats || null,
         autoMine: !!p._amEnabled,
         autoMineTypes: p._amTypes || { diamond: true, iron: true },
         autoMineMinVein: Math.max(1, Number(p._amMinVein) || 1),

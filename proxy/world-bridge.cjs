@@ -27,7 +27,7 @@ function requestProxySubchunks (player, deep = true) {
 
   if (!(player._proxyRequestedSubchunks instanceof Map)) player._proxyRequestedSubchunks = new Map()
   const now = Date.now()
-  const inFlightMs = 5000
+  const inFlightMs = 30000
   const missing = []
   for (let dx = -xzRange; dx <= xzRange; dx++) {
     for (let dz = -xzRange; dz <= xzRange; dz++) {
@@ -114,11 +114,6 @@ function bindWorldBridge (player, version, logger) {
     if (n === 'level_chunk') {
       const info = world.onLevelChunk(p)
       if (info && info.needsSubchunks && player._proxyRequestedSubchunks) {
-        const minCy = Number.isInteger(world.minSubchunkY) ? world.minSubchunkY : -4
-        const maxCy = Number.isInteger(world.maxSubchunkY) ? world.maxSubchunkY : 19
-        for (let absCy = minCy; absCy <= maxCy; absCy++) {
-          player._proxyRequestedSubchunks.delete(`${info.cx},${absCy},${info.cz}`)
-        }
         if (player._tpmineEnabled || !world.isReady) {
           requestProxySubchunks(player, true)
         }

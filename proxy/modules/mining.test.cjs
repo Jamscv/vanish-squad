@@ -159,6 +159,53 @@ test('subchunk requests use relative x/y/z offsets and send every batch', () => 
   assert.equal(sent.length, 10, 'in-flight requests are not duplicated before retry expiry')
 })
 
+test('repeated partial level_chunk packets do not requeue unreturned subchunks immediately', () => {
+  const sent = []
+  const player = new EventEmitter()
+  player.profile = { name: 'test-player' }
+  player._proxyServerPos = { x: 0, y: 64, z: 0 }
+  player._tpmineEnabled = true
+  player.upstream = { queue: (name, params) => sent.push({ name, params }) }
+  bindWorldBridge(player, '1.26.60', { info () {}, warn () {}, error () {} })
+  const packet = { name: 'level_chunk', params: { x: 0, z: 0, sub_chunk_count: -1 } }
+  player.emit('clientbound', packet)
+  const firstQueueCount = sent.length
+  player.emit('clientbound', packet)
+  assert.ok(firstQueueCount > 0)
+  assert.equal(sent.length, firstQueueCount)
+})
+
+test('TP-Mine reports scan coverage using its configured 128-block radius', () => {
+  let requestedRadius = 0
+  const player = {
+    upstream: { queue () {} },
+    _runtimeId: 5,
+    _tpmineEnabled: true,
+    _tpmineTpEnabled: true,
+    _tpmineRadius: 128,
+    _tpmineOres: ['diamond'],
+    _tpmineMinVein: 1,
+    _tpmineSkipUntil: new Map(),
+    _tpmineLastSubchunkAt: Date.now(),
+    _proxyServerPos: { x: 0, y: 64, z: 0 },
+    _proxyWorld: {
+      isReady: true,
+      chunkCount: 49,
+      subchunkCount: 1176,
+      lastScanStats: { columns: 49, sections: 1176, matches: 0 },
+      getBlockInfo: () => null,
+      hasSectionAt: () => true,
+      expandOrePatterns: () => new Set(['diamond_ore']),
+      findNearestOres (_pos, _ores, radius) { requestedRadius = radius; return [] },
+      isHazardAround: () => false
+    }
+  }
+  tpmine.tpMineTick(player)
+  assert.equal(requestedRadius, 128)
+  assert.deepEqual(player._tpmineScanStats, { radius: 128, columns: 49, sections: 1176, matches: 0, candidates: 0, minVein: 1 })
+  assert.match(player._tpmineLastAction, /radio 128b.*49 chunks.*1176 subchunks.*0 menas/)
+})
+
 test('TP-Mine uses valid Bedrock 1.26 break actions and retries a complete break transaction', () => {
   let now = 1000
   const originalNow = Date.now
