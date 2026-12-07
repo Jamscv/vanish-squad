@@ -1,6 +1,6 @@
 'use strict'
 
-const { SYNC_MS } = require('./config')
+const { SYNC_MS, BURST_STEP } = require('./config')
 const { TpError, isValidDest, resolveRuntimeId, vec3 } = require('./utils')
 const { runBurst } = require('./burst')
 const { sendClientMovePlayer } = require('./packets')
@@ -118,7 +118,8 @@ function runTeleport (player, dest, options = {}) {
 
   try {
     if (options.burst !== false) {
-      runBurst(player, origin, destination, authBase)
+      const burst = runBurst(player, origin, destination, authBase, options.burstStep ?? BURST_STEP)
+      if (!burst.ok) throw new TpError('UPSTREAM_QUEUE', 'Could not queue teleport movement packets')
     }
 
     setPhase(player, PHASE.SNAPPING)
@@ -164,9 +165,41 @@ function teleportNow (player, dest, options = {}) {
   }
 }
 
+/** One bounded packet movement step without opening the long teleport sync/guard window. */
+function teleportStepNow (player, dest, options = {}) {
+  try {
+    const destination = vec3(dest)
+    const rid = validateRequest(player, destination, options)
+    const origin = vec3(options.from || options.fromPos || readPosition(player) || destination)
+    const rotation = {
+      pitch: options.pitch ?? options.authParams?.pitch ?? player._kaLastAuth?.pitch ?? 0,
+      yaw: options.yaw ?? options.authParams?.yaw ?? player._kaLastAuth?.yaw ?? 0,
+      head_yaw: options.head_yaw ?? options.authParams?.head_yaw ?? player._kaLastAuth?.head_yaw ?? 0
+    }
+    const { buildPlayerAuthInput } = require('../protocol')
+    const authBase = options.authParams || player._kaLastAuth ||
+      buildPlayerAuthInput(player, {
+        position: origin,
+        tick: 0,
+        pitch: rotation.pitch,
+        yaw: rotation.yaw,
+        head_yaw: rotation.head_yaw,
+        input_data: {}
+      })
+    const burst = runBurst(player, origin, destination, authBase, options.burstStep ?? BURST_STEP)
+    if (!burst.ok) return false
+    if (!sendClientMovePlayer(player, rid, destination, rotation, options.onGround !== false)) return false
+    updateAll(player, destination, { authParams: options.authParams, onGround: options.onGround })
+    return burst
+  } catch (_) {
+    return false
+  }
+}
+
 module.exports = {
   teleport,
   teleportNow,
+  teleportStepNow,
   cancel,
   runTeleport,
   resolveSession,

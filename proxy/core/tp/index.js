@@ -47,7 +47,7 @@ const { getState, reset, isActive, isSyncing, isGuarding } = require('./state')
 const { readPosition, updateAll, POSITION_ALIASES } = require('./tracker')
 const { handleServerboundAuth } = require('./sync')
 const { handleClientbound, isGuarding: guardActive } = require('./guard')
-const { teleport, teleportNow, cancel, resolveSession, endSyncOnMovement } = require('./teleport')
+const { teleport, teleportNow, teleportStepNow, cancel, resolveSession, endSyncOnMovement } = require('./teleport')
 const { TpError } = require('./utils')
 const CONFIG = require('./config')
 
@@ -101,6 +101,7 @@ module.exports = {
   bind,
   teleport,
   teleportNow,
+  teleportStepNow,
   cancel,
   isTeleporting,
   getState,

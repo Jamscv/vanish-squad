@@ -518,18 +518,25 @@ function stepMoveToward (player, targetFeet, maxStep) {
   if (dist < 0.05) return true
 
   // Reuse the proxy's packet-burst teleport implementation. It emits stepped
-  // PlayerAuthInput packets upstream before syncing the client position.
+  // PlayerAuthInput packets upstream, capped at 3 blocks for each 50 ms tick.
   if (player._tpmineTpEnabled !== false) {
     const tp = require('../core/tp')
-    if (tp.isTeleporting(player)) return false
-    const hop = Math.min(Math.max(1, Math.min(6, Number(maxStep) || 4)), dist)
+    const hop = Math.min(3, Math.max(1, Number(maxStep) || 3), dist)
     const ratio = hop / dist
     const next = {
       x: cur.x + dx * ratio,
       y: cur.y + dy * ratio,
       z: cur.z + dz * ratio
     }
-    return tp.teleportNow(player, next, { module: 'tpmine', burst: true })
+    const queued = tp.teleportStepNow(player, next, { module: 'tpmine', burst: true, burstStep: 3 })
+    if (!queued) {
+      player._tpmineLastAction = 'TP-Hop: no se pudieron encolar los paquetes de movimiento'
+      return false
+    }
+    player._proxyServerPos = { ...next }
+    player._proxyClientPos = { ...next }
+    player._tpmineLastMoveAt = Date.now()
+    return hop >= dist - 0.05
   }
 
   const step = Math.min(maxStep, dist)
@@ -650,7 +657,7 @@ function tpMineTick (player) {
   }
 
   player._tpmineActiveHijack = true
-  const hopLimit = Math.max(1, Math.min(6, Number(player._tpmineTpHop) || 4))
+  const hopLimit = Math.max(1, Math.min(3, Number(player._tpmineTpHop) || 3))
 
   // 0. Anti-Asfixia incondicional
   const sufBlock = immediateSuffocation || findSuffocatingBlock(world, pos, player._tpmineSkipUntil)
@@ -814,8 +821,8 @@ module.exports = {
 
     if (player._tpmineEnabled === undefined) player._tpmineEnabled = false
     if (player._tpmineTpEnabled === undefined) player._tpmineTpEnabled = true
-    if (player._tpmineTpHop === undefined) player._tpmineTpHop = 4.0
-    if (player._tpmineRadius === undefined) player._tpmineRadius = 48
+    if (player._tpmineTpHop === undefined) player._tpmineTpHop = 3.0
+    if (player._tpmineRadius === undefined) player._tpmineRadius = 128
     if (!Array.isArray(player._tpmineOres)) player._tpmineOres = ['all']
     if (player._tpmineMinVein === undefined) player._tpmineMinVein = 1
     if (player._tpmineMiningDistance === undefined) player._tpmineMiningDistance = 4.2
@@ -879,7 +886,7 @@ module.exports = {
         return sendMessage(player, theme.line('TP-Mine', `TP Hop: ${player._tpmineTpEnabled ? 'ON' : 'OFF'}`))
       }
       if (cmd === 'radius') {
-        player._tpmineRadius = Math.max(8, Math.min(128, parseInt(val, 10) || 48))
+        player._tpmineRadius = Math.max(8, Math.min(128, parseInt(val, 10) || 128))
         return sendMessage(player, theme.line('TP-Mine', `Radius §f${player._tpmineRadius}b`))
       }
       if (cmd === 'minvein') {
@@ -888,7 +895,7 @@ module.exports = {
         return sendMessage(player, theme.line('TP-Mine', `Veta mínima §f${player._tpmineMinVein}`))
       }
       if (cmd === 'hop') {
-        player._tpmineTpHop = Math.max(2, Math.min(6, parseFloat(val) || 4.0))
+        player._tpmineTpHop = Math.max(1, Math.min(3, parseFloat(val) || 3.0))
         return sendMessage(player, theme.line('TP-Mine', `Hop §f${player._tpmineTpHop}b`))
       }
       if (cmd === 'ores' && val) {

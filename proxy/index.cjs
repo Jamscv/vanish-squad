@@ -143,8 +143,8 @@ function createVanishProxyManager () {
         activeTarget: p._kaActiveTarget || null,
         tpMine: !!p._tpmineEnabled && !p._amEnabled,
         tpMineTp: p._tpmineTpEnabled !== false,
-        tpMineHop: Number(p._tpmineTpHop) || 4.0,
-        tpMineRadius: Number(p._tpmineRadius) || 48,
+        tpMineHop: Math.max(1, Math.min(3, Number(p._tpmineTpHop) || 3.0)),
+        tpMineRadius: Number(p._tpmineRadius) || 128,
         tpMineOres: Array.isArray(p._tpmineOres) ? p._tpmineOres : ['all'],
         tpMineMinVein: Number(p._tpmineMinVein) || 1,
         tpMineDistance: Number(p._tpmineMiningDistance) || 4.2,
@@ -168,7 +168,8 @@ function createVanishProxyManager () {
         autoMineMinedCount: p._amEnabled ? (p._tpmineMinedCount || 0) : (p._amMinedCount || 0),
         autoMineLastAction: p._amEnabled ? (p._tpmineLastAction || 'Buscando vetas') : (p._amLastAction || 'Inactivo'),
         autoMineTarget: p._amEnabled ? (p._tpmineTarget || null) : (p._amTarget || null),
-        nearestOre: trackedOres[0] || null,
+        nearestOre: p._tpmineTarget || trackedOres[0] || null,
+        tpMineScanStats: world?.lastScanStats || null,
         fly: !!p._flyEnabled,
         flyHSpeed: Number(p._flyHSpeed) || 2.0,
         flyVSpeed: Number(p._flyVSpeed) || 1.5,
@@ -461,8 +462,8 @@ function createVanishProxyManager () {
     if (body.autoMineMinHealth != null) p._amMinHealth = Math.max(1, Math.min(20, Number(body.autoMineMinHealth) || 8))
     if (body.autoMineMinVein != null || body.autoMineRadius != null || body.autoMineWalkSpeed != null || body.autoMineTpSpeed != null || body.autoMineDistance != null || body.autoMineAutoEat != null || body.autoMineAutoCollect != null || body.autoMineMinHealth != null) automine.syncMiningSettings(p)
     if (body.tpMineTp != null) p._tpmineTpEnabled = !!body.tpMineTp
-    if (body.tpMineHop != null) p._tpmineTpHop = Math.max(1, Math.min(6, Number(body.tpMineHop) || 4))
-    if (body.tpMineRadius != null) p._tpmineRadius = Math.max(8, Math.min(128, Number(body.tpMineRadius) || 48))
+    if (body.tpMineHop != null) p._tpmineTpHop = Math.max(1, Math.min(3, Number(body.tpMineHop) || 3))
+    if (body.tpMineRadius != null) p._tpmineRadius = Math.max(8, Math.min(128, Number(body.tpMineRadius) || 128))
     if (Array.isArray(body.tpMineOres)) {
       p._tpmineOres = body.tpMineOres.map(String).filter(id => require('./modules/tpmine').typeOptions.some(option => option.id === id))
       p._tpmineTarget = null

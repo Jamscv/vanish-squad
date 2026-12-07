@@ -369,7 +369,7 @@ export default function App () {
   const [tpMineTp, setTpMineTp] = useState(true)
   const [tpMineTpHop, setTpMineTpHop] = useState(3)
   const [tpMineOresText, setTpMineOresText] = useState('all')
-  const [tpMineRadius, setTpMineRadius] = useState(48)
+  const [tpMineRadius, setTpMineRadius] = useState(128)
   const [tpMineDeliverThreshold, setTpMineDeliverThreshold] = useState(16)
   const [keepDistance, setKeepDistance] = useState(2.5)
   const [attackRadius, setAttackRadius] = useState(6)
@@ -444,9 +444,9 @@ export default function App () {
             if (refBot.companion.killauraReachRange != null) setKillauraReachRange(Number(refBot.companion.killauraReachRange) || 10.5)
             if (refBot.companion.tpMine != null) setTpMine(!!refBot.companion.tpMine)
             if (refBot.companion.tpMineTp != null) setTpMineTp(!!refBot.companion.tpMineTp)
-            if (refBot.companion.tpMineTpHop != null) setTpMineTpHop(Math.max(2, Math.min(4, Number(refBot.companion.tpMineTpHop) || 3)))
+            if (refBot.companion.tpMineTpHop != null) setTpMineTpHop(Math.max(1, Math.min(3, Number(refBot.companion.tpMineTpHop) || 3)))
             if (Array.isArray(refBot.companion.tpMineOres) && refBot.companion.tpMineOres.length > 0) setTpMineOresText(refBot.companion.tpMineOres.join(', '))
-            if (refBot.companion.tpMineRadius != null) setTpMineRadius(Number(refBot.companion.tpMineRadius) || 48)
+            if (refBot.companion.tpMineRadius != null) setTpMineRadius(Number(refBot.companion.tpMineRadius) || 128)
             if (refBot.companion.tpMineDeliverThreshold != null) setTpMineDeliverThreshold(Number(refBot.companion.tpMineDeliverThreshold) || 16)
             const srvExclude = (refBot.companion.exclude?.length
               ? refBot.companion.exclude
@@ -792,7 +792,7 @@ export default function App () {
     aggression,
     tpMine,
     tpMineTp,
-    tpMineTpHop: Math.max(2, Math.min(4, Number(tpMineTpHop) || 3)),
+    tpMineTpHop: Math.max(1, Math.min(3, Number(tpMineTpHop) || 3)),
     tpMineOres: tpMineOresText.split(',').map(s => s.trim()).filter(Boolean),
     tpMineRadius,
     tpMineDeliverThreshold,
@@ -3114,8 +3114,8 @@ export default function App () {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
                       <Pickaxe className="w-4 h-4 text-[var(--vs-accent)]" />
-                      <h2 className="font-display text-sm font-semibold text-white">
-                        TP-Mine Autónomo (2–4b/tick + Centrar + Recoger + Entregar)
+                        <h2 className="font-display text-sm font-semibold text-white">
+                        TP-Mine Autónomo (hasta 3b por tick + Recoger)
                       </h2>
                     </div>
                     <div className="flex flex-wrap items-center gap-2.5">
@@ -3170,15 +3170,15 @@ export default function App () {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs text-zinc-400 mb-1">Paso TP (2-4b/tick)</label>
+                      <label className="block text-xs text-zinc-400 mb-1">Paso TP (máx. 3b/tick)</label>
                       <input
                         type="number"
-                        min={2}
-                        max={4}
+                        min={1}
+                        max={3}
                         step={0.5}
                         value={tpMineTpHop}
                         onChange={async (e) => {
-                          const next = Math.max(2, Math.min(4, parseFloat(e.target.value) || 3))
+                          const next = Math.max(1, Math.min(3, parseFloat(e.target.value) || 3))
                           setTpMineTpHop(next)
                           await fetch('/api/companion/config', {
                             method: 'POST',
@@ -3190,11 +3190,11 @@ export default function App () {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs text-zinc-400 mb-1">Radio búsqueda (b)</label>
+                      <label className="block text-xs text-zinc-400 mb-1">Radio búsqueda (máx. 128b)</label>
                       <input
                         type="number"
-                        min={12}
-                        max={80}
+                        min={8}
+                        max={128}
                         value={tpMineRadius}
                         onChange={(e) => setTpMineRadius(parseInt(e.target.value, 10) || 48)}
                         className="vs-input w-full px-3 py-2 text-xs font-mono"
