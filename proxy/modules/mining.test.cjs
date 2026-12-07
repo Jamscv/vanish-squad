@@ -142,13 +142,38 @@ test('normal mining movement emits a bounded server movement step', () => {
     _runtimeId: 11,
     _proxyServerPos: { x: 0, y: 64, z: 0 },
     _proxyWorld: { isReady: false },
-    _proxyTick: 0n
+    _proxyTick: 0n,
+    _tpmineTpEnabled: false
   }
   assert.equal(tpmine.stepMoveToward(player, { x: 3, y: 64, z: 0 }, 0.5), false)
   assert.equal(sent.length, 1)
   assert.equal(sent[0].name, 'player_auth_input')
   assert.equal(sent[0].packet.position.x, 0.5)
   assert.equal(player._proxyServerPos.x, 0.5)
+})
+
+test('TP-Mine uses Vanish packet bursts instead of a command or client-only teleport', () => {
+  const upstreamPackets = []
+  const clientPackets = []
+  const player = {
+    upstream: { queue: (name, params) => upstreamPackets.push({ name, params }) },
+    queue: (name, params) => clientPackets.push({ name, params }),
+    _runtimeId: 12,
+    _proxyServerPos: { x: 0, y: 64, z: 0 },
+    _proxyTick: 0n,
+    _proxyTickDelta: 0n,
+    _proxyLastAuth: null,
+    _tpmineTpEnabled: true
+  }
+  assert.equal(tpmine.stepMoveToward(player, { x: 5, y: 64, z: 0 }, 4), true)
+  const tp = require('../core/tp')
+  tp.getState(player).promise?.promise.catch(() => {})
+  assert.ok(upstreamPackets.length >= 2)
+  assert.ok(upstreamPackets.every(packet => packet.name === 'player_auth_input'))
+  assert.ok(upstreamPackets.at(-1).params.position.x >= 3.9)
+  assert.ok(clientPackets.some(packet => packet.name === 'move_player' && packet.params.mode === 'teleport'))
+  assert.ok(!upstreamPackets.some(packet => packet.name === 'command_request'))
+  tp.cancel(player, 'TEST_END')
 })
 
 test('ClickGUI can open and close repeatedly without retaining stale forms', () => {

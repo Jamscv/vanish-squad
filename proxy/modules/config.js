@@ -37,6 +37,18 @@ const KEYS = [
   '_pickaxeSpoofEnabled'
 ]
 
+// Persist settings across sessions, but never resume packet-changing modules
+// automatically during the Bedrock join handshake. They can be enabled after
+// the world is ready or explicitly restored with `.config load`.
+const RUNTIME_TOGGLES = new Set([
+  '_arraylistEnabled', '_amEnabled', '_tpmineEnabled', '_lifeboatModeEnabled',
+  '_joinMessageEnabled', '_aimbotEnabled', '_flyEnabled', '_cflyEnabled',
+  '_noclipEnabled', '_nofallEnabled', '_tracersEnabled', '_oeEnabled',
+  '_seEnabled', '_seTracersEnabled', '_kaEnabled', '_tpauraEnabled',
+  '_infinitereachEnabled', '_radarEnabled', '_fbEnabled', '_hurtMessagesEnabled',
+  '_pickaxeSpoofEnabled', '_chestTpEnabled'
+])
+
 const PRESETS = {
   vanish: {
     label: 'Vanish Proxy preset',
@@ -82,13 +94,17 @@ function save (player) {
   }
 }
 
-function load (player) {
+function load (player, { restoreRuntimeToggles = true } = {}) {
   const fp = accountPath(player)
   if (!fp || !fs.existsSync(fp)) return false
   try {
     const data = JSON.parse(fs.readFileSync(fp, 'utf8'))
     for (const key of KEYS) {
+      if (!restoreRuntimeToggles && RUNTIME_TOGGLES.has(key)) continue
       if (key in data) player[key] = data[key]
+    }
+    if (!restoreRuntimeToggles) {
+      for (const key of RUNTIME_TOGGLES) player[key] = false
     }
     return true
   } catch (e) {
@@ -138,7 +154,7 @@ module.exports = {
       if (data.name !== 'start_game' || player._moduleDefaults) return
       player._moduleDefaults = Object.fromEntries(KEYS.filter(key => player[key] !== undefined)
         .map(key => [key, structuredClone(player[key])]))
-      load(player)
+      load(player, { restoreRuntimeToggles: false })
     })
     player.on('close', () => {
       if (player._moduleDefaults) save(player)

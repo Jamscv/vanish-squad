@@ -12,6 +12,7 @@ const { activeModuleNames } = require('./modules/arraylist')
 const { EYE_HEIGHT, bindAuthPipeline } = require('./core/auth-pipeline.cjs')
 const { hasVerifiedAccount, requireVerifiedAccount } = require('./core/account-link')
 const { attachUpstreamDiagnostics } = require('./core/upstream-diagnostics')
+const { instrumentRelayPlayer, instrumentUpstreamQueue } = require('./core/packet-diagnostics')
 
 const DATA_DIR = path.resolve(__dirname, '..', '.bot-data')
 const PROXY_CONFIG_FILE = path.join(DATA_DIR, 'proxy-config.json')
@@ -25,6 +26,8 @@ function ensureDirs () {
 function createVanishProxyManager () {
   ensureDirs()
   const config = new Config(PROXY_CONFIG_FILE)
+  const diagnosticMode = process.env.VANISH_PROXY_RELAY_DIAGNOSTICS === '1'
+  const tracePackets = diagnosticMode || process.env.VANISH_PROXY_PACKET_TRACE === '1'
   // Force sensible Bedrock defaults for embedded UI
   if (!config.data.proxy.version) config.data.proxy.version = '1.26.60'
   if (!config.data.proxy.motd) config.data.proxy.motd = '§1§lVanish Proxy'
@@ -249,6 +252,7 @@ function createVanishProxyManager () {
         },
         offline: cfg.offline,
         maxPlayers: 100,
+        logging: false,
         motd: {
           motd: cfg.motd,
           levelName: config.get('proxy.levelName', '§4§lVanish §8| §fProxy')
@@ -274,7 +278,15 @@ function createVanishProxyManager () {
         }
       })
 
-      loadModules(relay, config, logger)
+      relay.RelayPlayer = instrumentRelayPlayer(relay.RelayPlayer, {
+        tracePackets,
+        log: (level, message) => addLog(level, message)
+      })
+      if (diagnosticMode) {
+        addLog('warn', 'Diagnóstico limpio activo: módulos opcionales, hooks de jugador y resource packs desactivados; autenticación y cifrado siguen activos.')
+      } else {
+        loadModules(relay, config, logger)
+      }
 
       relay.on('error', (err) => {
         const msg = err?.message || String(err)
@@ -285,8 +297,10 @@ function createVanishProxyManager () {
       relay.on('connect', (player) => {
         const key = playerKey(player)
         connectedPlayers.set(key, player)
-        bindAuthPipeline(player)
-        ensurePlayerModules(player, relay, config, logger)
+        if (!diagnosticMode) {
+          bindAuthPipeline(player)
+          ensurePlayerModules(player, relay, config, logger)
+        }
         addLog('info', `Cliente conectado al proxy (${key})`)
 
         player.once('join', () => {
@@ -308,6 +322,10 @@ function createVanishProxyManager () {
       relay.on('join', (player, upstream) => {
         msaCode = null
         const playerName = player.profile?.name || playerKey(player)
+        instrumentUpstreamQueue(upstream, {
+          tracePackets,
+          log: (level, message) => addLog(level, message)
+        })
         attachUpstreamDiagnostics(upstream, {
           playerName,
           log: (level, message) => addLog(level, message)
@@ -618,7 +636,8 @@ function createVanishProxyManager () {
       config: getConfigSummary(),
       loadedModules: getLoadedModules().map(m => ({ name: m.name, description: m.description || '', category: m.category || 'General' })),
       players,
-      logs: logs.slice(-80)
+      logs: logs.slice(-80),
+      diagnosticMode
     }
   }
 

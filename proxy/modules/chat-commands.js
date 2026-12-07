@@ -8,6 +8,7 @@ const commands = {}
 let _config = null
 let _logger = null
 let _cachedInjectEntries = null
+const COMMAND_INJECTION_ENABLED = process.env.VANISH_PROXY_COMMAND_INJECTION === '1'
 
 const { createLogger } = require('../core/logger')
 const defaultLogger = createLogger('Commands')
@@ -293,8 +294,10 @@ module.exports = {
         player._meteorServerCommands = null
         player._meteorAvailCmdPkt = null
         registerDeferredModuleCommands()
-        for (const delay of [400, 1200, 2500]) {
-          setTimeout(() => refreshPlayerCommands(player, log), delay)
+        if (COMMAND_INJECTION_ENABLED) {
+          for (const delay of [400, 1200, 2500]) {
+            setTimeout(() => refreshPlayerCommands(player, log), delay)
+          }
         }
       }
 
@@ -318,7 +321,7 @@ module.exports = {
         player._meteorServerCommands = player._meteorAvailCmdPkt
           ? player._meteorAvailCmdPkt.command_data.map((c) => ({ ...c }))
           : []
-        if (pushAvailableCommands(player, player._meteorAvailCmdPkt, log)) {
+        if (COMMAND_INJECTION_ENABLED && pushAvailableCommands(player, player._meteorAvailCmdPkt, log)) {
           des.canceled = true
         }
         return
@@ -326,8 +329,10 @@ module.exports = {
 
       if (name === 'play_status' && params?.status === 'player_spawn') {
         registerDeferredModuleCommands()
-        for (const delay of [400, 1200, 2500]) {
-          setTimeout(() => refreshPlayerCommands(player, log), delay)
+        if (COMMAND_INJECTION_ENABLED) {
+          for (const delay of [400, 1200, 2500]) {
+            setTimeout(() => refreshPlayerCommands(player, log), delay)
+          }
         }
       }
     })

@@ -446,6 +446,21 @@ function stepMoveToward (player, targetFeet, maxStep) {
   const dist = Math.hypot(dx, dy, dz)
   if (dist < 0.05) return true
 
+  // Reuse the proxy's packet-burst teleport implementation. It emits stepped
+  // PlayerAuthInput packets upstream before syncing the client position.
+  if (player._tpmineTpEnabled !== false) {
+    const tp = require('../core/tp')
+    if (tp.isTeleporting(player)) return false
+    const hop = Math.min(Math.max(1, Math.min(6, Number(maxStep) || 4)), dist)
+    const ratio = hop / dist
+    const next = {
+      x: cur.x + dx * ratio,
+      y: cur.y + dy * ratio,
+      z: cur.z + dz * ratio
+    }
+    return tp.teleportNow(player, next, { module: 'tpmine', burst: true })
+  }
+
   const step = Math.min(maxStep, dist)
   const ratio = step / dist
   const next = {
@@ -470,7 +485,7 @@ function stepMoveToward (player, targetFeet, maxStep) {
     delta: { x: next.x - cur.x, y: next.y - cur.y, z: next.z - cur.z },
     inputData: { sprinting: true },
     syncClient: true,
-    moveMode: player._tpmineTpEnabled !== false && dist > 1.5 ? 'teleport' : 'normal',
+    moveMode: 'normal',
     onGround: true
   })
   player._proxyClientPos = { ...next }
