@@ -4,6 +4,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const automine = require('./automine')
 const tpmine = require('./tpmine')
+const { requestProxySubchunks } = require('../world-bridge.cjs')
 const { activeModuleNames } = require('./arraylist')
 const clickgui = require('./clickgui')
 const { EventEmitter } = require('node:events')
@@ -133,6 +134,29 @@ test('mining exposes why it is waiting for the world feed', () => {
   tpmine.tpMineTick(player)
   assert.equal(player._tpmineState, 'loading-world')
   assert.match(player._tpmineLastAction, /2/)
+})
+
+test('subchunk requests use relative x/y/z offsets and send every batch', () => {
+  const sent = []
+  const player = {
+    upstream: { queue: (name, params) => sent.push({ name, params }) },
+    _proxyServerPos: { x: 40, y: 68, z: 48 },
+    _proxyWorld: {
+      hasColumnCoords: () => true,
+      hasSectionAt: () => false
+    }
+  }
+  requestProxySubchunks(player, true)
+  assert.equal(sent.length, 7)
+  assert.ok(sent.every(packet => packet.name === 'subchunk_request'))
+  assert.deepEqual(sent[0].params.origin, { x: 2, y: 4, z: 3 })
+  const requests = sent.flatMap(packet => packet.params.requests)
+  assert.equal(requests.length, 833)
+  assert.ok(requests.every(({ x, y, z }) => Number.isInteger(x) && Number.isInteger(y) && Number.isInteger(z)))
+  assert.deepEqual(requests[0], { x: -3, y: -8, z: -3 })
+  assert.ok(!Object.hasOwn(requests[0], 'dx'))
+  requestProxySubchunks(player, true)
+  assert.equal(sent.length, 7, 'in-flight requests are not duplicated before retry expiry')
 })
 
 test('AutoMine stops movement and mining immediately after server health drops', () => {

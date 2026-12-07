@@ -7,7 +7,7 @@ function ensureProxyWorld (player, version) {
   if (player._proxyWorld) return player._proxyWorld
   const world = createWorld(version || '1.26.30')
   player._proxyWorld = world
-  player._proxyRequestedSubchunks = new Set()
+  player._proxyRequestedSubchunks = new Map()
   return world
 }
 
@@ -23,35 +23,64 @@ function requestProxySubchunks (player, deep = true) {
   const minCy = deep ? -4 : Math.max(-4, baseCy - 2)
   const maxCy = deep ? 12 : Math.min(19, baseCy + 2)
 
-  if (!player._proxyRequestedSubchunks) player._proxyRequestedSubchunks = new Set()
+  if (!(player._proxyRequestedSubchunks instanceof Map)) player._proxyRequestedSubchunks = new Map()
+  const now = Date.now()
+  const inFlightMs = 5000
   const missing = []
   for (let dx = -xzRange; dx <= xzRange; dx++) {
     for (let dz = -xzRange; dz <= xzRange; dz++) {
       const cx = baseCx + dx
       const cz = baseCz + dz
       if (!world.hasColumnCoords(cx, cz)) continue
-      if (world.hasDeepSectionsAt(cx, cz)) continue
       for (let absCy = minCy; absCy <= maxCy; absCy++) {
         const key = `${cx},${absCy},${cz}`
-        if (player._proxyRequestedSubchunks.has(key)) continue
-        player._proxyRequestedSubchunks.add(key)
-        missing.push({ dx: cx, dy: absCy, dz: cz })
+        if (world.hasSectionAt?.(cx, absCy, cz)) {
+          player._proxyRequestedSubchunks.delete(key)
+          continue
+        }
+        const requestedAt = player._proxyRequestedSubchunks.get(key)
+        if (requestedAt && now - requestedAt < inFlightMs) continue
+        // SubChunkRequest requests are signed-byte offsets from origin, not
+        // absolute chunk coordinates. Mark each entry only when its batch is
+        // actually queued so large scans cannot strand unsent requests.
+        missing.push({ key, packet: { x: dx, y: absCy - baseCy, z: dz } })
       }
     }
   }
   if (!missing.length) return
-  try {
-    upstream.queue('subchunk_request', {
-      dimension: 0,
-      origin: { x: 0, y: 0, z: 0 },
-      requests: missing.slice(0, 128)
-    })
-  } catch (_) {}
+  let queuedCount = 0
+  for (let i = 0; i < missing.length; i += 128) {
+    const batch = missing.slice(i, i + 128)
+    try {
+      upstream.queue('subchunk_request', {
+        dimension: 0,
+        origin: { x: baseCx, y: baseCy, z: baseCz },
+        requests: batch.map(item => item.packet)
+      })
+      for (const item of batch) player._proxyRequestedSubchunks.set(item.key, now)
+      queuedCount += batch.length
+      player._proxySubchunkRequestError = null
+    } catch (error) {
+      player._proxySubchunkRequestError = error?.message || String(error)
+      if (typeof player._proxyWorldLogger?.error === 'function') {
+        player._proxyWorldLogger.error(`Subchunk request failed for ${player.profile?.name || 'player'}: ${player._proxySubchunkRequestError}`)
+      }
+      break
+    }
+  }
+  player._proxySubchunkRequestsQueued = (player._proxySubchunkRequestsQueued || 0) + queuedCount
+  if (queuedCount && now - (player._proxySubchunkLastLoggedAt || 0) >= 4000) {
+    player._proxySubchunkLastLoggedAt = now
+    player._proxyWorldLogger?.info?.(
+      `Subchunk requests queued for ${player.profile?.name || 'player'}: ${queuedCount} around ${baseCx},${baseCy},${baseCz} (decoded=${world.subchunkCount || 0})`
+    )
+  }
 }
 
-function bindWorldBridge (player, version) {
+function bindWorldBridge (player, version, logger) {
   if (!player || player._proxyWorldBound) return
   player._proxyWorldBound = true
+  player._proxyWorldLogger = logger || player._proxyWorldLogger
   const world = ensureProxyWorld(player, version)
 
   player.on('clientbound', (data) => {
@@ -88,6 +117,8 @@ function bindWorldBridge (player, version) {
       return
     }
     if (n === 'subchunk') {
+      player._proxySubchunkPacketsReceived = (player._proxySubchunkPacketsReceived || 0) + 1
+      player._proxyLastSubchunkAt = Date.now()
       const res = world.onSubChunk(p)
       if (res && Array.isArray(res.retryKeys) && player._proxyRequestedSubchunks) {
         for (const k of res.retryKeys) player._proxyRequestedSubchunks.delete(k)

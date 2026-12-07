@@ -580,6 +580,16 @@ function tpMineTick (player) {
     return
   }
 
+  const baseCx = Math.floor(pos.x / 16)
+  const baseCy = Math.floor(pos.y / 16)
+  const baseCz = Math.floor(pos.z / 16)
+  if (!world.hasSectionAt?.(baseCx, baseCy, baseCz)) {
+    player._tpmineState = 'loading-world'
+    player._tpmineLastAction = `Esperando bloques del servidor (${world.subchunkCount || 0} subchunks; ${player._proxyRequestedSubchunks?.size || 0} solicitudes pendientes)`
+    player._tpmineActiveHijack = false
+    return
+  }
+
   for (const [k, exp] of player._tpmineSkipUntil) {
     if (now >= exp) player._tpmineSkipUntil.delete(k)
   }
@@ -726,9 +736,9 @@ module.exports = {
   stepMoveToward,
   connectedVeinSize,
   autoEatTick,
-  onPlayer (player, relay, config) {
+  onPlayer (player, relay, config, logger) {
     bindAuthPipeline(player)
-    bindWorldBridge(player, config?.get?.('proxy.version'))
+    bindWorldBridge(player, config?.get?.('proxy.version'), logger)
     if (player._tpmineBound) return
     player._tpmineBound = true
 

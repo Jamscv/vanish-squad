@@ -310,6 +310,11 @@ function createWorld (version) {
     return columns.has(cx + ',' + cz)
   }
 
+  function hasSectionAt (cx, cy, cz) {
+    const col = columns.get(cx + ',' + cz)
+    return !!(col && col.getSection({ y: cy * 16 }))
+  }
+
   function hasDeepSectionsAt (x, z) {
     const cx = Math.floor(x) >> 4
     const cz = Math.floor(z) >> 4
@@ -1689,6 +1694,7 @@ function createWorld (version) {
     clear,
     hasColumnAt,
     hasColumnCoords,
+    hasSectionAt,
     hasDeepSectionsAt,
     onLevelChunk,
     onSubChunk,
