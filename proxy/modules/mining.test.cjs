@@ -218,7 +218,7 @@ test('world bridge logs received subchunk response counts without packet content
   assert.ok(!lines[0].includes('payload'))
 })
 
-test('AutoMine stops movement and mining immediately after server health drops', () => {
+test('AutoMine pauses briefly after damage without clearing its enabled state', () => {
   const player = {
     upstream: { queue () {} }, _runtimeId: 15,
     _amEnabled: true, _tpmineEnabled: true, _tpmineActiveHijack: true,
@@ -226,11 +226,12 @@ test('AutoMine stops movement and mining immediately after server health drops',
     _proxyServerPos: { x: 0, y: 64, z: 0 }
   }
   assert.equal(tpmine.stopAutoMineOnHealthLoss(player), true)
-  assert.equal(player._amEnabled, false)
-  assert.equal(player._tpmineEnabled, false)
+  assert.equal(player._amEnabled, true)
+  assert.equal(player._tpmineEnabled, true)
   assert.equal(player._tpmineActiveHijack, false)
-  assert.equal(player._amState, 'damage-stop')
-  assert.match(player._amLastAction, /pérdida de vida/)
+  assert.equal(player._amState, 'damage-pause')
+  assert.ok(player._tpmineDamagePauseUntil > Date.now())
+  assert.match(player._amLastAction, /Pausa breve tras recibir daño/)
 })
 
 test('normal mining movement emits a bounded server movement step', () => {

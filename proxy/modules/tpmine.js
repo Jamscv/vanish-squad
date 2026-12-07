@@ -468,19 +468,18 @@ function stopAutoMineOnHealthLoss (player) {
   if (!Number.isFinite(health)) return false
   const previous = Number(player._amObservedHealth)
   player._amObservedHealth = health
-  if (!player._amEnabled || !Number.isFinite(previous) || health >= previous - 0.01) return false
+  if ((!player._amEnabled && !player._tpmineEnabled) || !Number.isFinite(previous) || health >= previous - 0.01) return false
 
-  player._amEnabled = false
-  player._tpmineEnabled = false
+  // A single health point must not permanently switch mining off. Abort the
+  // current break and briefly pause movement; the configured minimum-health
+  // check below remains responsible for keeping the player safe.
+  player._tpmineDamagePauseUntil = Date.now() + 750
   player._tpmineActiveHijack = false
-  player._tpmineTarget = null
-  player._tpminePickupSpot = null
-  player._tpmineBreakJob = null
-  player._amState = 'damage-stop'
-  player._amLastAction = `AutoMine detenido al detectar pérdida de vida (${health.toFixed(1)}/20)`
-  player._tpmineState = 'idle'
+  player._amState = 'damage-pause'
+  player._amLastAction = `Pausa breve tras recibir daño (${health.toFixed(1)}/20)`
+  player._tpmineState = 'damage-pause'
   player._tpmineLastAction = player._amLastAction
-  cancelProxyBlockBreak(player)
+  if (player._tpmineBreakJob) cancelProxyBlockBreak(player)
   return true
 }
 
@@ -619,6 +618,11 @@ function tpMineTick (player) {
   }
 
   const now = Date.now()
+  if (now < (player._tpmineDamagePauseUntil || 0)) {
+    player._tpmineState = 'damage-pause'
+    player._tpmineActiveHijack = false
+    return
+  }
   if (now - (player._tpmineLastSubchunkAt || 0) > 1600) {
     player._tpmineLastSubchunkAt = now
     requestProxySubchunks(player, true)
