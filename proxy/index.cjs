@@ -11,6 +11,7 @@ const { executeCommand } = require('./modules/chat-commands')
 const { activeModuleNames } = require('./modules/arraylist')
 const { EYE_HEIGHT, bindAuthPipeline } = require('./core/auth-pipeline.cjs')
 const { hasVerifiedAccount, requireVerifiedAccount } = require('./core/account-link')
+const { attachUpstreamDiagnostics } = require('./core/upstream-diagnostics')
 
 const DATA_DIR = path.resolve(__dirname, '..', '.bot-data')
 const PROXY_CONFIG_FILE = path.join(DATA_DIR, 'proxy-config.json')
@@ -304,9 +305,14 @@ function createVanishProxyManager () {
         })
       })
 
-      relay.on('join', (player) => {
+      relay.on('join', (player, upstream) => {
         msaCode = null
-        addLog('info', `Upstream listo para ${player.profile?.name || playerKey(player)} → ${cfg.destHost}:${cfg.destPort}`)
+        const playerName = player.profile?.name || playerKey(player)
+        attachUpstreamDiagnostics(upstream, {
+          playerName,
+          log: (level, message) => addLog(level, message)
+        })
+        addLog('info', `Upstream listo para ${playerName} → ${cfg.destHost}:${cfg.destPort}`)
       })
 
       await relay.listen()
