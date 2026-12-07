@@ -127,7 +127,6 @@ function createVanishProxyManager () {
       subchunkRequestsInFlight: p._proxyRequestedSubchunks?.size || 0,
       subchunkRequestError: p._proxySubchunkRequestError || null,
       worldDecodeError: world?.lastDecodeError || null,
-      oreScanStats: world?.lastScanStats || { columns: 0, sections: 0, matches: 0, runtimeIds: 0 },
       oreCount: p._oreTracker?.map ? p._oreTracker.map.size : 0,
       corrections: p._proxyCorrectionCount || 0,
       activeModules: activeModuleNames(p),
