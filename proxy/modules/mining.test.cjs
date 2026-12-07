@@ -5,6 +5,7 @@ const assert = require('node:assert/strict')
 const automine = require('./automine')
 const tpmine = require('./tpmine')
 const { activeModuleNames } = require('./arraylist')
+const clickgui = require('./clickgui')
 
 function worldFrom (blocks) {
   return {
@@ -33,6 +34,41 @@ test('AutoMine and TP-Mine select their own travel mode and never run together',
   assert.equal(player._amEnabled, false)
   assert.equal(player._tpmineEnabled, true)
   assert.equal(player._tpmineTpEnabled, true)
+  tpmine.setTPMineEnabled(player, false)
+  assert.equal(player._amEnabled, false)
+  assert.equal(player._tpmineEnabled, false)
+  automine.setAutoMineEnabled(player, true)
+  automine.setAutoMineEnabled(player, false)
+  assert.equal(player._amEnabled, false)
+  assert.equal(player._tpmineEnabled, false)
+})
+
+test('Bedrock ClickGUI exposes both modes and toggles them without overlapping', () => {
+  const packets = []
+  const player = { upstream: {}, _runtimeId: 3, queue: (name, params) => packets.push({ name, params }) }
+  clickgui.openMainMenu(player)
+  const main = JSON.parse(packets.at(-1).params.data)
+  assert.match(main.buttons[1].text, /AutoMine/)
+  const mainForm = [...player._clickGuiForms.values()].at(-1)
+  mainForm.onResponse(1)
+  const worldForm = JSON.parse(packets.at(-1).params.data)
+  assert.match(worldForm.title, /AutoMine y TP-Mine/)
+  const worldResponse = [...player._clickGuiForms.values()].at(-1).onResponse
+  const values = new Array(19).fill(false)
+  values[0] = true
+  worldResponse(values)
+  assert.equal(player._amEnabled, true)
+  assert.equal(player._tpmineEnabled, true)
+  assert.equal(player._tpmineTpEnabled, false)
+  values[0] = false
+  values[1] = true
+  worldResponse(values)
+  assert.equal(player._amEnabled, false)
+  assert.equal(player._tpmineEnabled, true)
+  assert.equal(player._tpmineTpEnabled, true)
+  values[1] = false
+  worldResponse(values)
+  assert.equal(player._tpmineEnabled, false)
 })
 
 test('minimum vein counts only face-connected selected live ore blocks', () => {
