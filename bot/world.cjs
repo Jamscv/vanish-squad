@@ -42,7 +42,7 @@ if (SubChunk && PalettedStorage) {
       for (let i = 0; i < paletteSize; i++) {
         const runtimeId = stream.readZigZagVarInt()
         const block = this.resolveRuntimeBlock(runtimeId)
-        this.palette[storageLayer][i] = { stateId: block.stateId != null ? block.stateId : runtimeId, ...block, count: 0 }
+        this.palette[storageLayer][i] = { stateId: block.stateId != null ? block.stateId : runtimeId, ...block, runtimeId, count: 0 }
       }
     }
 
@@ -57,6 +57,7 @@ if (SubChunk && PalettedStorage) {
           name: (block && block.name) || ('custom_block_' + runtimeId),
           states: (block && block.states) || {},
           boundingBox: (block && block.boundingBox) || 'block',
+          runtimeId,
           count: 4096
         }]
         return
@@ -120,7 +121,7 @@ function createWorld (version) {
   let customAirDetected = false
   let decodedSubchunks = 0
   let lastDecodeError = null
-  let lastScanStats = { columns: 0, sections: 0, matches: 0 }
+  let lastScanStats = { columns: 0, sections: 0, matches: 0, runtimeIds: 0 }
 
   function ingestRuntimeBlockName (rid, rawName) {
     if (rid == null || !rawName) return
@@ -280,7 +281,7 @@ function createWorld (version) {
     blockEntities.clear()
     decodedSubchunks = 0
     lastDecodeError = null
-    lastScanStats = { columns: 0, sections: 0, matches: 0 }
+    lastScanStats = { columns: 0, sections: 0, matches: 0, runtimeIds: 0 }
     resetVerification()
   }
 
@@ -1125,6 +1126,7 @@ function createWorld (version) {
     let scannedCols = 0
     let scannedSections = 0
     const matches = []
+    const matchedRuntimeIds = new Set()
     for (let cx = minCx; cx <= maxCx; cx++) {
       for (let cz = minCz; cz <= maxCz; cz++) {
         const col = columns.get(cx + ',' + cz)
@@ -1147,17 +1149,21 @@ function createWorld (version) {
             const entry = pal[pi]
             if (!entry) continue
             let rawName = entry.name
-            if ((!rawName || String(rawName).startsWith('custom_block_')) && entry.stateId != null) {
-              const sName = runtimeNameById.get(Number(entry.stateId))
+            const runtimeIdValue = entry.runtimeId ?? entry.runtime_id ?? entry.rid
+            const runtimeId = runtimeIdValue == null ? null : Number(runtimeIdValue)
+            if ((!rawName || String(rawName).startsWith('custom_block_')) && runtimeId != null) {
+              const sName = runtimeNameById.get(runtimeId)
               if (sName) rawName = sName
-              else if (registry && registry.blockStates && registry.blockStates[entry.stateId]) {
-                rawName = registry.blockStates[entry.stateId].name
+              else {
+                const runtimeBlock = registry?.blocksByRuntimeId?.__raw?.[runtimeId] || registry?.blocksByRuntimeId?.[runtimeId]
+                if (runtimeBlock?.name && !String(runtimeBlock.name).startsWith('custom_block_')) rawName = runtimeBlock.name
               }
             }
             if (!rawName) continue
             const bn = String(rawName).toLowerCase().replace(/^minecraft:/, '')
             if (patterns.has(bn)) {
-              matchingPalIdx.set(pi, { name: bn, stateId: entry.stateId || 0 })
+              matchingPalIdx.set(pi, { name: bn, stateId: entry.stateId || 0, runtimeId })
+              if (runtimeId != null && Number.isFinite(runtimeId)) matchedRuntimeIds.add(runtimeId)
             }
           }
           if (matchingPalIdx.size === 0) continue
@@ -1188,6 +1194,8 @@ function createWorld (version) {
                   z: wz,
                   name: matched.name,
                   stateId: matched.stateId,
+                  runtimeId: matched.runtimeId,
+                  uid: matched.runtimeId,
                   dist,
                   priorityScore: dist
                 })
@@ -1225,7 +1233,7 @@ function createWorld (version) {
       safeMatches.push(m)
     }
 
-    lastScanStats = { columns: scannedCols, sections: scannedSections, matches: safeMatches.length }
+    lastScanStats = { columns: scannedCols, sections: scannedSections, matches: safeMatches.length, runtimeIds: matchedRuntimeIds.size }
     safeMatches.sort((a, b) => a.priorityScore - b.priorityScore)
     return safeMatches.slice(0, limit)
   }

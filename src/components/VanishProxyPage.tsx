@@ -81,7 +81,7 @@ interface ProxyModulesState {
   autoMineMinedCount: number
   autoMineLastAction: string
   autoMineTarget: { key: string; x: number; y: number; z: number; name: string } | null
-  nearestOre: { key: string; x: number; y: number; z: number; name: string; dist?: number } | null
+  nearestOre: { key: string; x: number; y: number; z: number; name: string; runtimeId?: number | null; uid?: number | null; dist?: number } | null
   fly: boolean
   flyHSpeed: number
   flyVSpeed: number
@@ -171,6 +171,7 @@ interface ProxyPlayer {
   hunger: number
   worldReady: boolean
   chunkCount: number
+  oreScanStats?: { columns: number; sections: number; matches: number; runtimeIds: number }
   oreCount: number
   corrections: number
   activeModules: string[]
@@ -675,7 +676,9 @@ export function VanishProxyPage () {
               <span>XYZ: {activePlayer.pos ? `${activePlayer.pos.x}, ${activePlayer.pos.y}, ${activePlayer.pos.z}` : '--'}</span>
               <span>HP: {activePlayer.health.toFixed(1)}</span>
               <span>Chunks: {activePlayer.chunkCount}</span>
-              <span>Ores: {activePlayer.oreCount}</span>
+              <span>Secciones: {activePlayer.oreScanStats?.sections ?? 0}</span>
+              <span>UID menas: {activePlayer.oreScanStats?.runtimeIds ?? 0}</span>
+              <span>Objetivo: {activePlayer.modules.autoMineTarget ? `${activePlayer.modules.autoMineTarget.name} ${activePlayer.modules.autoMineTarget.x},${activePlayer.modules.autoMineTarget.y},${activePlayer.modules.autoMineTarget.z} · UID ${activePlayer.modules.nearestOre?.runtimeId ?? activePlayer.modules.nearestOre?.uid ?? '—'}` : activePlayer.modules.nearestOre ? `${activePlayer.modules.nearestOre.name} ${activePlayer.modules.nearestOre.x},${activePlayer.modules.nearestOre.y},${activePlayer.modules.nearestOre.z} · UID ${activePlayer.modules.nearestOre.runtimeId ?? activePlayer.modules.nearestOre.uid ?? '—'}` : 'buscando'}</span>
               <span>AC Setbacks: {activePlayer.corrections}</span>
             </div>
           )}

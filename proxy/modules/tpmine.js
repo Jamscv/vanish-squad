@@ -664,9 +664,22 @@ function tpMineTick (player) {
     const found = Array.isArray(ores) ? ores.find(ore => connectedVeinSize(world, ore, patterns, minVein) >= minVein) : null
     if (!found) {
       player._tpmineState = 'scanning'
-      player._tpmineLastAction = `Escaneando menas (${world.chunkCount || 0} chunks)...`
+      const stats = world.lastScanStats || {}
+      player._tpmineLastAction = `Escaneando UID de menas (${stats.sections || 0} secciones · ${stats.runtimeIds || 0} UID reconocidos · ${stats.matches || 0} candidatos)`
       player._tpmineActiveHijack = false
+      if (now - (player._tpmineLastScanLogAt || 0) >= 5000) {
+        player._tpmineLastScanLogAt = now
+        player._proxyWorldLogger?.info?.(
+          `Ore UID scan for ${player.profile?.name || 'player'}: chunks=${stats.columns || 0} sections=${stats.sections || 0} runtimeIds=${stats.runtimeIds || 0} candidates=${stats.matches || 0} filters=${oresList.join(',')}`
+        )
+      }
       return
+    }
+    if (player._tpmineLastLoggedOreKey !== found.key) {
+      player._tpmineLastLoggedOreKey = found.key
+      player._proxyWorldLogger?.info?.(
+        `Ore UID located for ${player.profile?.name || 'player'}: ${found.name} uid=${found.runtimeId ?? 'unknown'} at ${found.x},${found.y},${found.z} chunk=${Math.floor(found.x / 16)},${Math.floor(found.z / 16)} distance=${Number(found.dist || 0).toFixed(1)}`
+      )
     }
     player._tpmineTarget = found
   }
