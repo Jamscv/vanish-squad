@@ -20,8 +20,10 @@ function requestProxySubchunks (player, deep = true) {
   const baseCz = Math.floor(pos.z / 16)
   const baseCy = Math.floor(pos.y / 16)
   const xzRange = deep ? 3 : 1
-  const minCy = deep ? -4 : Math.max(-4, baseCy - 2)
-  const maxCy = deep ? 12 : Math.min(19, baseCy + 2)
+  const worldMinCy = Number.isInteger(world.minSubchunkY) ? world.minSubchunkY : -4
+  const worldMaxCy = Number.isInteger(world.maxSubchunkY) ? world.maxSubchunkY : 19
+  const minCy = deep ? worldMinCy : Math.max(worldMinCy, baseCy - 2)
+  const maxCy = deep ? worldMaxCy : Math.min(worldMaxCy, baseCy + 2)
 
   if (!(player._proxyRequestedSubchunks instanceof Map)) player._proxyRequestedSubchunks = new Map()
   const now = Date.now()
@@ -53,7 +55,7 @@ function requestProxySubchunks (player, deep = true) {
     const batch = missing.slice(i, i + 128)
     try {
       upstream.queue('subchunk_request', {
-        dimension: 0,
+        dimension: Number.isInteger(world.dimensionId) ? world.dimensionId : 0,
         origin: { x: baseCx, y: baseCy, z: baseCz },
         requests: batch.map(item => item.packet)
       })
@@ -100,14 +102,21 @@ function bindWorldBridge (player, version, logger) {
       world.onCreativeContent(p)
       return
     }
-    if (n === 'change_dimension' || n === 'transfer') {
+    if (n === 'change_dimension') {
+      world.setDimension(p.dimension ?? p.dimension_id ?? 0)
+      if (player._proxyRequestedSubchunks) player._proxyRequestedSubchunks.clear()
+      return
+    }
+    if (n === 'transfer') {
       if (player._proxyRequestedSubchunks) player._proxyRequestedSubchunks.clear()
       return
     }
     if (n === 'level_chunk') {
       const info = world.onLevelChunk(p)
       if (info && info.needsSubchunks && player._proxyRequestedSubchunks) {
-        for (let absCy = -4; absCy <= 19; absCy++) {
+        const minCy = Number.isInteger(world.minSubchunkY) ? world.minSubchunkY : -4
+        const maxCy = Number.isInteger(world.maxSubchunkY) ? world.maxSubchunkY : 19
+        for (let absCy = minCy; absCy <= maxCy; absCy++) {
           player._proxyRequestedSubchunks.delete(`${info.cx},${absCy},${info.cz}`)
         }
         if (player._tpmineEnabled || !world.isReady) {

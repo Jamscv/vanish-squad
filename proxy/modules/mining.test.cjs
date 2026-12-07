@@ -147,16 +147,64 @@ test('subchunk requests use relative x/y/z offsets and send every batch', () => 
     }
   }
   requestProxySubchunks(player, true)
-  assert.equal(sent.length, 7)
+  assert.equal(sent.length, 10)
   assert.ok(sent.every(packet => packet.name === 'subchunk_request'))
   assert.deepEqual(sent[0].params.origin, { x: 2, y: 4, z: 3 })
   const requests = sent.flatMap(packet => packet.params.requests)
-  assert.equal(requests.length, 833)
+  assert.equal(requests.length, 1176)
   assert.ok(requests.every(({ x, y, z }) => Number.isInteger(x) && Number.isInteger(y) && Number.isInteger(z)))
   assert.deepEqual(requests[0], { x: -3, y: -8, z: -3 })
   assert.ok(!Object.hasOwn(requests[0], 'dx'))
   requestProxySubchunks(player, true)
-  assert.equal(sent.length, 7, 'in-flight requests are not duplicated before retry expiry')
+  assert.equal(sent.length, 10, 'in-flight requests are not duplicated before retry expiry')
+})
+
+test('TP-Mine uses valid Bedrock 1.26 break actions and retries a complete break transaction', () => {
+  let now = 1000
+  const originalNow = Date.now
+  Date.now = () => now
+  try {
+    const queued = []
+    let block = { x: 1, y: 63, z: 1, name: 'diamond_ore', solid: true, stateId: 438 }
+    const player = {
+      upstream: { queue: (name, params) => queued.push({ name, params }) },
+      queue: (name, params) => queued.push({ name, params, direction: 'client' }),
+      _runtimeId: 7,
+      _proxyServerAuthBreaking: true,
+      _proxyServerPos: { x: 1.5, y: 63, z: 2.5 },
+      _proxyInventory: new Map(),
+      _proxySelectedSlot: 0,
+      _proxyWorld: { getBlockInfo: () => block }
+    }
+    tpmine.tickProxyBlockBreak(player, block)
+    now = 2200
+    tpmine.tickProxyBlockBreak(player, block)
+    now = 2500
+    tpmine.tickProxyBlockBreak(player, block)
+
+    const authActions = queued
+      .filter(packet => packet.name === 'player_auth_input')
+      .flatMap(packet => packet.params.block_action || [])
+      .map(action => action.action)
+    assert.ok(authActions.includes('start_break'))
+    assert.ok(authActions.includes('continue_break'))
+    assert.ok(authActions.includes('stop_break'))
+    assert.ok(authActions.includes('predict_break'))
+    assert.ok(!authActions.includes('predict_destroy_block'))
+
+    const tx = queued.find(packet => packet.name === 'inventory_transaction')
+    assert.ok(tx, 'retry sends the compatibility break transaction')
+    assert.deepEqual(
+      Object.fromEntries(['trigger_type', 'hand', 'client_prediction', 'client_cooldown_state'].map(key => [key, tx.params.transaction.transaction_data[key]])),
+      { trigger_type: 'player_input', hand: 'main_hand', client_prediction: 'success', client_cooldown_state: 'off' }
+    )
+
+    block = null
+    now = 2501
+    assert.equal(tpmine.tickProxyBlockBreak(player, { x: 1, y: 63, z: 1 }), 'done')
+  } finally {
+    Date.now = originalNow
+  }
 })
 
 test('world bridge logs received subchunk response counts without packet contents', () => {

@@ -2,6 +2,7 @@
 
 const { registerCommand, sendMessage } = require('./chat-commands')
 const theme = require('../core/theme')
+const { emptyItemNew, normalizeItemNew } = require('../core/infreach/packet-compat')
 const { bindWorldBridge, requestProxySubchunks } = require('../world-bridge.cjs')
 const {
   EYE_HEIGHT,
@@ -271,9 +272,16 @@ function findNextVeinOre (world, origin, patterns, skipKeys) {
   return best
 }
 
-function sendBreakPackets (player, actionName, coords, face, feetPos, rot) {
+function reportBreakPacketError (player, packetName, error) {
+  const message = error instanceof Error ? error.message : String(error)
+  player?._tpmineLogger?.warn?.(`[TP-Mine] ${packetName} encode/send failed: ${message}`)
+  if (player) player._tpmineLastAction = `Error enviando ${packetName}`
+}
+
+function sendBreakPackets (player, actionName, coords, face, feetPos, rot, extraAuthActions = null) {
   const myRid = player._runtimeId
-  if (!player?.upstream || myRid == null) return
+  if (!player?.upstream || myRid == null) return false
+  let playerActionSent = false
   try {
     player.upstream.queue('player_action', {
       runtime_entity_id: BigInt(myRid),
@@ -282,20 +290,80 @@ function sendBreakPackets (player, actionName, coords, face, feetPos, rot) {
       result_position: coords,
       face
     })
-  } catch (_) {}
+    playerActionSent = true
+  } catch (error) {
+    reportBreakPacketError(player, `player_action/${actionName}`, error)
+  }
 
   const authAction = actionName === 'crack_break'
     ? (player._proxyServerAuthBreaking ? 'continue_break' : 'crack_break')
     : actionName
+  const blockActions = [{ action: authAction, position: coords, face }]
+  if (Array.isArray(extraAuthActions)) blockActions.push(...extraAuthActions)
 
-  emitUpstreamAuthStep(player, {
+  const authSent = emitUpstreamAuthStep(player, {
     feetPos,
     rot,
     delta: { x: 0, y: 0, z: 0 },
     inputData: {},
-    blockActions: [{ action: authAction, position: coords, face }],
+    blockActions,
     syncClient: false
   })
+  if (!authSent) reportBreakPacketError(player, 'player_auth_input/block_action', 'no se pudo encolar el estado autenticado')
+  return playerActionSent || authSent
+}
+
+function getHeldBreakItemWire (player) {
+  const slot = player._proxySelectedSlot ?? 0
+  const item = player._proxyInventory?.get(slot)
+  if (item && item.network_id) {
+    try { return normalizeItemNew(item) } catch (error) { reportBreakPacketError(player, 'held_item', error) }
+  }
+  return emptyItemNew()
+}
+
+function sendFallbackBreakTx (player, coords, face, eyePos, stateId) {
+  if (!player?.upstream) return false
+  const slot = player._proxySelectedSlot ?? 0
+  try {
+    player.upstream.queue('inventory_transaction', {
+      transaction: {
+        legacy: { legacy_request_id: 0 },
+        transaction_type: 'item_use',
+        actions: [],
+        transaction_data: {
+          action_type: 'break_block',
+          trigger_type: 'player_input',
+          block_position: coords,
+          face,
+          hotbar_slot: slot,
+          hand: 'main_hand',
+          held_item: getHeldBreakItemWire(player),
+          player_pos: eyePos,
+          click_pos: { x: 0.5, y: 0.5, z: 0.5 },
+          block_runtime_id: stateId ?? 0,
+          client_prediction: 'success',
+          client_cooldown_state: 'off'
+        }
+      }
+    })
+    return true
+  } catch (error) {
+    reportBreakPacketError(player, 'inventory_transaction/break_block', error)
+    return false
+  }
+}
+
+function emitStopAndPredictBreak (player, coords, face, pos, rot, eyePos, stateId, forceFallback = false) {
+  const fullRot = { ...rot, head_yaw: rot.yaw }
+  const extra = player._proxyServerAuthBreaking
+    ? [{ action: 'predict_break', position: coords, face }]
+    : null
+  const packetSent = sendBreakPackets(player, 'stop_break', coords, face, pos, fullRot, extra)
+  const fallbackSent = (!player._proxyServerAuthBreaking || forceFallback)
+    ? sendFallbackBreakTx(player, coords, face, eyePos, stateId)
+    : false
+  return packetSent || fallbackSent
 }
 
 function tickProxyBlockBreak (player, blockInfo, { jobField = '_tpmineBreakJob', skipField = '_tpmineSkipUntil' } = {}) {
@@ -324,11 +392,15 @@ function tickProxyBlockBreak (player, blockInfo, { jobField = '_tpmineBreakJob',
       key,
       coords,
       face,
+      stateId: live.stateId ?? 0,
       name: live.name,
       startedAt: now,
       lastCrackAt: now,
       durationMs,
       sentBreak: false,
+      sentBreakAt: 0,
+      sentRetry: false,
+      sentSecondRetry: false,
       verifyUntil: 0
     }
     player[jobField] = job
@@ -342,16 +414,24 @@ function tickProxyBlockBreak (player, blockInfo, { jobField = '_tpmineBreakJob',
   }
 
   if (job.sentBreak) {
+    if (!job.sentRetry && now - job.sentBreakAt >= 300) {
+      job.sentRetry = true
+      emitStopAndPredictBreak(player, coords, face, pos, rot, eyePos, job.stateId ?? live.stateId ?? 0, true)
+    } else if (!job.sentSecondRetry && now - job.sentBreakAt >= 700) {
+      job.sentSecondRetry = true
+      emitStopAndPredictBreak(player, coords, face, pos, rot, eyePos, job.stateId ?? live.stateId ?? 0, true)
+    }
     if (now >= job.verifyUntil) {
-      // Optimistically clear local cache & skip for 20s if server rejected or broke silently
-      player[skipField]?.set(key, now + 18000)
+      // A break is successful only after the authoritative world update marks the block as air.
+      player[skipField]?.set(key, now + 2500)
       player[jobField] = null
-      return 'done'
+      player._tpmineLastAction = `El servidor no confirmó la rotura de ${job.name || 'bloque'}`
+      return 'failed'
     }
     return 'breaking'
   }
 
-  if (now - job.lastCrackAt >= 90) {
+  if (now - job.lastCrackAt >= 48) {
     job.lastCrackAt = now
     sendBreakPackets(player, 'crack_break', coords, face, pos, { ...rot, head_yaw: rot.yaw })
     try {
@@ -362,39 +442,10 @@ function tickProxyBlockBreak (player, blockInfo, { jobField = '_tpmineBreakJob',
   }
 
   if (now >= job.startedAt + job.durationMs) {
-    sendBreakPackets(player, 'stop_break', coords, face, pos, { ...rot, head_yaw: rot.yaw })
-    if (player._proxyServerAuthBreaking) {
-      emitUpstreamAuthStep(player, {
-        feetPos: pos,
-        rot: { ...rot, head_yaw: rot.yaw },
-        delta: { x: 0, y: 0, z: 0 },
-        blockActions: [{ action: 'predict_destroy_block', position: coords, face }],
-        syncClient: false
-      })
-    } else {
-      try {
-        const slot = player._proxySelectedSlot ?? 0
-        player.upstream.queue('inventory_transaction', {
-          transaction: {
-            legacy: { legacy_request_id: 0 },
-            transaction_type: 'item_use',
-            actions: [],
-            transaction_data: {
-              action_type: 'break_block',
-              block_position: coords,
-              face,
-              hotbar_slot: slot,
-              held_item: player._proxyInventory?.get(slot) || { network_id: 0 },
-              player_pos: eyePos,
-              click_pos: { x: 0.5, y: 0.5, z: 0.5 },
-              block_runtime_id: live.stateId || 0
-            }
-          }
-        })
-      } catch (_) {}
-    }
+    emitStopAndPredictBreak(player, coords, face, pos, rot, eyePos, job.stateId ?? live.stateId ?? 0)
     job.sentBreak = true
-    job.verifyUntil = now + 900
+    job.sentBreakAt = now
+    job.verifyUntil = now + 1500
   }
 
   return 'breaking'
@@ -608,6 +659,10 @@ function tpMineTick (player) {
       return
     }
     const res = tickProxyBlockBreak(player, sufBlock)
+    if (res === 'failed') {
+      player._tpmineLastAction = 'No se pudo despejar el bloque; buscando otra posición'
+      player._tpmineBreakJob = null
+    }
     if (res === 'done') player._tpmineSkipUntil.set(`${sufBlock.x},${sufBlock.y},${sufBlock.z}`, now + 5000)
     return
   }
@@ -700,7 +755,12 @@ function tpMineTick (player) {
   if (blocker) {
     player._tpmineState = 'mining'
     player._tpmineLastAction = `Abriendo paso (${blocker.name})`
-    tickProxyBlockBreak(player, blocker)
+    const res = tickProxyBlockBreak(player, blocker)
+    if (res === 'failed') {
+      player._tpmineSkipUntil.set(target.key || `${target.x},${target.y},${target.z}`, now + 2500)
+      player._tpmineTarget = null
+      player._tpmineLastAction = `Servidor no confirmó el paso; omitiendo ${target.name}`
+    }
     return
   }
 
@@ -708,6 +768,11 @@ function tpMineTick (player) {
   player._tpmineLastAction = `Picando ${target.name} (${target.x}, ${target.y}, ${target.z})`
   const targetInfo = world.getBlockInfo(target.x, target.y, target.z) || { ...target, solid: true }
   const res = tickProxyBlockBreak(player, targetInfo)
+  if (res === 'failed') {
+    player._tpmineTarget = null
+    player._tpmineLastAction = `Servidor no confirmó ${target.name}; buscando otra mena`
+    return
+  }
   if (res === 'done') {
     player._tpmineMinedCount = (player._tpmineMinedCount || 0) + 1
     player._tpmineSkipUntil.set(target.key, now + 8000)
@@ -739,6 +804,7 @@ module.exports = {
   onPlayer (player, relay, config, logger) {
     bindAuthPipeline(player)
     bindWorldBridge(player, config?.get?.('proxy.version'), logger)
+    player._tpmineLogger = logger || player._tpmineLogger
     if (player._tpmineBound) return
     player._tpmineBound = true
 

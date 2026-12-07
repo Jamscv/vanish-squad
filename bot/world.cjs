@@ -112,6 +112,7 @@ function createWorld (version) {
   let disabled = false
   let minY = -64
   let worldHeight = 384
+  let dimensionId = 0
   let defaultAirStateId = null
   const airStateIds = new Set()
   const overlayBlocks = new Map()
@@ -255,12 +256,15 @@ function createWorld (version) {
 
   function setDimension (dim) {
     if (dim === 'nether' || dim === 1) {
+      dimensionId = 1
       minY = 0
       worldHeight = 128
     } else if (dim === 'end' || dim === 2) {
+      dimensionId = 2
       minY = 0
       worldHeight = 256
     } else {
+      dimensionId = 0
       minY = -64
       worldHeight = 384
     }
@@ -1681,6 +1685,9 @@ function createWorld (version) {
 
   return {
     get isReady () { return verified && !disabled },
+    get dimensionId () { return dimensionId },
+    get minSubchunkY () { return Math.floor(minY / 16) },
+    get maxSubchunkY () { return Math.ceil((minY + worldHeight) / 16) - 1 },
     get chunkCount () { return columns.size },
     get subchunkCount () { return decodedSubchunks },
     get blockEntityCount () { return blockEntities.size },
