@@ -4,7 +4,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const automine = require('./automine')
 const tpmine = require('./tpmine')
-const { requestProxySubchunks } = require('../world-bridge.cjs')
+const { bindWorldBridge, requestProxySubchunks } = require('../world-bridge.cjs')
 const { activeModuleNames } = require('./arraylist')
 const clickgui = require('./clickgui')
 const { EventEmitter } = require('node:events')
@@ -157,6 +157,17 @@ test('subchunk requests use relative x/y/z offsets and send every batch', () => 
   assert.ok(!Object.hasOwn(requests[0], 'dx'))
   requestProxySubchunks(player, true)
   assert.equal(sent.length, 7, 'in-flight requests are not duplicated before retry expiry')
+})
+
+test('world bridge logs received subchunk response counts without packet contents', () => {
+  const player = new EventEmitter()
+  player.profile = { name: 'test-player' }
+  const lines = []
+  bindWorldBridge(player, '1.26.60', { info: line => lines.push(line) })
+  player.emit('clientbound', { name: 'subchunk', params: { entries: [{ result: 'chunk_not_found' }] } })
+  assert.equal(player._proxySubchunkPacketsReceived, 1)
+  assert.match(lines[0], /Subchunk response for test-player: packets=1 entries=1 decoded=0 retries=1/)
+  assert.ok(!lines[0].includes('payload'))
 })
 
 test('AutoMine stops movement and mining immediately after server health drops', () => {

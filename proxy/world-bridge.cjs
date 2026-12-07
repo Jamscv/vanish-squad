@@ -123,6 +123,16 @@ function bindWorldBridge (player, version, logger) {
       if (res && Array.isArray(res.retryKeys) && player._proxyRequestedSubchunks) {
         for (const k of res.retryKeys) player._proxyRequestedSubchunks.delete(k)
       }
+      const now = Date.now()
+      if (now - (player._proxySubchunkResponseLastLoggedAt || 0) >= 4000) {
+        player._proxySubchunkResponseLastLoggedAt = now
+        const entries = Array.isArray(p.entries) ? p.entries.length : 0
+        const retries = Array.isArray(res?.retryKeys) ? res.retryKeys.length : 0
+        const decode = world.lastDecodeError ? ` decodeError=${world.lastDecodeError}` : ''
+        player._proxyWorldLogger?.info?.(
+          `Subchunk response for ${player.profile?.name || 'player'}: packets=${player._proxySubchunkPacketsReceived} entries=${entries} decoded=${world.subchunkCount || 0} retries=${retries}${decode}`
+        )
+      }
       return
     }
     if (n === 'update_block' || n === 'update_block_synced') {
