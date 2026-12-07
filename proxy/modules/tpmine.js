@@ -412,6 +412,27 @@ function cancelProxyBlockBreak (player, jobField = '_tpmineBreakJob') {
   return true
 }
 
+function stopAutoMineOnHealthLoss (player) {
+  const health = Number(player?._proxyHealth)
+  if (!Number.isFinite(health)) return false
+  const previous = Number(player._amObservedHealth)
+  player._amObservedHealth = health
+  if (!player._amEnabled || !Number.isFinite(previous) || health >= previous - 0.01) return false
+
+  player._amEnabled = false
+  player._tpmineEnabled = false
+  player._tpmineActiveHijack = false
+  player._tpmineTarget = null
+  player._tpminePickupSpot = null
+  player._tpmineBreakJob = null
+  player._amState = 'damage-stop'
+  player._amLastAction = `AutoMine detenido al detectar pérdida de vida (${health.toFixed(1)}/20)`
+  player._tpmineState = 'idle'
+  player._tpmineLastAction = player._amLastAction
+  cancelProxyBlockBreak(player)
+  return true
+}
+
 function setTPMineEnabled (player, enabled) {
   if (enabled) {
     cancelProxyBlockBreak(player)
@@ -494,6 +515,7 @@ function stepMoveToward (player, targetFeet, maxStep) {
 
 function tpMineTick (player) {
   if (!player) return
+  if (stopAutoMineOnHealthLoss(player)) return
   if (!player._tpmineEnabled) {
     player._tpmineActiveHijack = false
     if (player._tpmineState !== 'idle') {
@@ -698,6 +720,7 @@ module.exports = {
   findDirectObstruction,
   tickProxyBlockBreak,
   cancelProxyBlockBreak,
+  stopAutoMineOnHealthLoss,
   setTPMineEnabled,
   tpMineTick,
   stepMoveToward,

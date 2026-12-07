@@ -135,6 +135,21 @@ test('mining exposes why it is waiting for the world feed', () => {
   assert.match(player._tpmineLastAction, /2/)
 })
 
+test('AutoMine stops movement and mining immediately after server health drops', () => {
+  const player = {
+    upstream: { queue () {} }, _runtimeId: 15,
+    _amEnabled: true, _tpmineEnabled: true, _tpmineActiveHijack: true,
+    _proxyHealth: 17.5, _amObservedHealth: 18,
+    _proxyServerPos: { x: 0, y: 64, z: 0 }
+  }
+  assert.equal(tpmine.stopAutoMineOnHealthLoss(player), true)
+  assert.equal(player._amEnabled, false)
+  assert.equal(player._tpmineEnabled, false)
+  assert.equal(player._tpmineActiveHijack, false)
+  assert.equal(player._amState, 'damage-stop')
+  assert.match(player._amLastAction, /pérdida de vida/)
+})
+
 test('normal mining movement emits a bounded server movement step', () => {
   const sent = []
   const player = {
