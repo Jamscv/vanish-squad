@@ -24,7 +24,7 @@ function line(inner) {
   return `${C.p}│${C.r} ${inner}${' '.repeat(Math.max(0, W - v.length))} ${C.p}│${C.r}`
 }
 
-function printParadoxBanner(opts = {}) {
+function printVanishBanner(opts = {}) {
   const {
     version = '1.0.0',
     protocol = '1.26.30',
@@ -65,4 +65,4 @@ function printParadoxBanner(opts = {}) {
   console.log(`${C.d}${'─'.repeat(W + 4)}${C.r}\n`)
 }
 
-module.exports = { printParadoxBanner }
+module.exports = { printVanishBanner }

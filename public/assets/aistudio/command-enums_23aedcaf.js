@@ -54,7 +54,7 @@ function usageToggle (paramName = 'action', extra = []) {
   return {
     [paramName]: {
       type: 'enum',
-      enumName: 'ParadoxToggle',
+      enumName: 'VanishToggle',
       values: [...TOGGLE, ...extra],
       optional: true
     }
@@ -97,7 +97,7 @@ function usageOreEsp () {
     },
     sub: {
       type: 'enum',
-      enumName: 'ParadoxToggle',
+      enumName: 'VanishToggle',
       values: TOGGLE,
       optional: true
     }
@@ -114,7 +114,7 @@ function usageStorageEsp () {
     },
     sub: {
       type: 'enum',
-      enumName: 'ParadoxToggle',
+      enumName: 'VanishToggle',
       values: TOGGLE,
       optional: true
     }
@@ -132,7 +132,7 @@ function usageConfig () {
     name: {
       type: 'enum',
       enumName: 'ConfigName',
-      values: ['paradox', 'default'],
+      values: ['vanish', 'default'],
       optional: true
     }
   }

@@ -2,6 +2,7 @@
 
 const theme = require('../core/theme')
 const { sendSystemChat } = require('../core/chat')
+const { hasVerifiedAccount, requireVerifiedAccount } = require('../core/account-link')
 
 const commands = {}
 let _config = null
@@ -251,6 +252,7 @@ function executeCommand (player, cmdName, args = []) {
   const key = String(cmdName || '').replace(/^[/.]/, '').toLowerCase()
   const entry = commands[key]
   if (!entry) return false
+  if (key !== 'help') requireVerifiedAccount(player)
   entry.handler(player, Array.isArray(args) ? args : [])
   return true
 }
@@ -346,11 +348,10 @@ module.exports = {
       const { cmd: cmdName, args } = parsed
       if (!commands[cmdName]) return
 
-      if ((player._paradoxLinkLobby || !player._paradoxAuthorized) &&
-          cmdName !== 'link' && cmdName !== 'help') {
+      if (cmdName !== 'help' && !hasVerifiedAccount(player)) {
         des.canceled = true
         sendMessage(player, theme.line('Account',
-          '§7link at §fparadoxnetwork.online§7 before using modules'))
+          '§7Inicia sesión con Microsoft/Xbox para usar los módulos.'))
         return
       }
 

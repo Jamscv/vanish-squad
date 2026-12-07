@@ -9,6 +9,7 @@ coverage/
 .env*
 !.env.example
 .bot-data/
+proxy/player-configs/
 *.pem
 *.key
 *.p12

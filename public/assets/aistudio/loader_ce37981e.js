@@ -1,7 +1,7 @@
 'use strict'
 
 /**
- * Paradox Network Module Loader (Meteor-style)
+ * Vanish Proxy Module Loader (Meteor-style)
  * LifeboatMode hooks serverbound last so tick-zero sees flags set by fly/cfly/etc.
  */
 
@@ -11,7 +11,7 @@ const path = require('path')
 const MODULES_DIR = __dirname
 const { createLogger } = require('../core/logger')
 const loaded = []
-const logger = createLogger('Paradox')
+const logger = createLogger('Vanish Proxy')
 
 const DISABLED = new Set([
   'loader.js',
@@ -68,8 +68,8 @@ function loadModules (relay, config, log = logger) {
 
 function ensurePlayerModules (player, relay, config, log = logger) {
   if (!config.get('features.enableModules')) return false
-  if (player._paradoxModulesBound) return false
-  player._paradoxModulesBound = true
+  if (player._vanishModulesBound) return false
+  player._vanishModulesBound = true
   runOnPlayer(player, relay, config, log)
   return true
 }

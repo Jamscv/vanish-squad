@@ -81,8 +81,8 @@ function loadModules (relay, config, log = logger) {
 
 function ensurePlayerModules (player, relay, config, log = logger) {
   if (!config.get('features.enableModules')) return false
-  if (player._paradoxModulesBound) return false
-  player._paradoxModulesBound = true
+  if (player._vanishModulesBound) return false
+  player._vanishModulesBound = true
   runOnPlayer(player, relay, config, log)
   return true
 }

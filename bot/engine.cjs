@@ -1427,12 +1427,11 @@ function createBot (opts = {}) {
 
     const devProf = resolveDeviceProfile(account, companion.deviceProfile)
     companion.deviceInfo = devProf
-    const isParadoxHost = String(host || '').toLowerCase().includes('paradoxnetwork')
     const clientOpts = {
       host: host,
       port: port,
       username: botName,
-      version: isParadoxHost ? '1.26.60' : GAME_VERSION,
+      version: GAME_VERSION,
       authflow: getAuthflow(),
       profilesFolder: authCacheDir,
       deviceOS: devProf.deviceOS,
@@ -1449,7 +1448,6 @@ function createBot (opts = {}) {
       connectTimeout: 35000,
       conLog: (m) => addLog('conn', m)
     }
-    if (isParadoxHost) clientOpts.skipPing = true
     addLog('auth', '[' + account + '] Dispositivo emulado: ' + devProf.label + ' (' + devProf.deviceModel + ')')
     const c = bedrock.createClient(clientOpts)
     client = c
@@ -1534,7 +1532,7 @@ function createBot (opts = {}) {
         const burstStepsCap = companion.disabler ? 12 : (wt.tpMineCentering ? 1 : 3)
         const desiredBurstSpan = Math.min(routeDistance, hopLimit * burstStepsCap)
 
-        // Estilo Paradox instantFlight: solo bloquear por LAVA o peligros reales, nunca por piedra/bloques solidos
+        // Dejar que el mundo decida las colisiones; solo evitar lava y peligros reales.
         const checkSegmentClear = (fromPt, toPt) => {
           const segDist = Math.hypot(toPt.x - fromPt.x, toPt.y - fromPt.y, toPt.z - fromPt.z)
           const samples = Math.max(1, Math.ceil(segDist / 0.5))
@@ -1565,7 +1563,7 @@ function createBot (opts = {}) {
         let safeRoute = false
         let routeRejectReason = ''
 
-        // Paradox instantFlight burst directo hasta el mineral/stand en 1 tick (o varios sub-pasos sin trabarse en roca)
+        // Avanzar hacia el mineral o la posición segura sin atascarse en la roca.
         if (routeDistance > hopLimit + 0.15) {
           const tBurst = desiredBurstSpan / Math.max(0.001, routeDistance)
           const burstEnd = routeDistance <= desiredBurstSpan
@@ -2440,13 +2438,11 @@ function createBot (opts = {}) {
     c.on('item_registry', (p) => {
       if (p && Array.isArray(p.itemstates)) registerItemStates(p.itemstates)
       world.onItemRegistry(p)
-      if (isParadoxHost) {
-        setTimeout(() => {
-          if (!c._closed && !companion.spawned && client === c) {
-            try { c.write('request_chunk_radius', { chunk_radius: 10, max_radius: 32 }) } catch (e) {}
-          }
-        }, 350)
-      }
+      setTimeout(() => {
+        if (!c._closed && !companion.spawned && client === c) {
+          try { c.write('request_chunk_radius', { chunk_radius: 10, max_radius: 32 }) } catch (e) {}
+        }
+      }, 350)
     })
     c.on('creative_content', (p) => { world.onCreativeContent(p) })
 
@@ -5338,7 +5334,7 @@ function createBot (opts = {}) {
       }
     }
     if (!didBlink && forceCrit && companion.lastAuthInputPacket) {
-      // Paradox queueCritAuthBurst: delta.y = -0.0784 + ['start_falling', 'sprinting'] sin sprint_down (sin rebote artificial)
+      // Conservar el impulso de caída y sprint indicado por el estado del jugador.
       emitBlinkStep(strikePos || pos, strikePos || pos, aimTp || strikePos || pos, true)
     }
 
@@ -7436,7 +7432,7 @@ function createBot (opts = {}) {
       return
     }
 
-    // 4. Teletransporte con la cabeza en el hueco donde pico para recoger drops sin asfixia (estilo Paradox)
+    // 4. Usar el hueco despejado para recoger los drops sin asfixia.
     if (!companion.tpMineTarget && companion.tpMinePickupQueue.length > 0) {
       companion.tpMineState = 'pickup'
       const pPos = companion.tpMinePickupQueue[0]
@@ -7561,7 +7557,7 @@ function createBot (opts = {}) {
       return null
     }
 
-    // 5. Validar objetivo actual o buscar la mejor veta (Paradox vein clustering)
+    // 5. Validar el objetivo actual o buscar la mejor veta.
     let target = companion.tpMineTarget
     if (target) {
       const claimedBy = squadClaimedOres.get(target.key)
@@ -7741,7 +7737,7 @@ function createBot (opts = {}) {
 
       const orePatternsNow = world.expandOrePatterns(companion.tpMineOres)
 
-      // Fase 1: Cabeza (como Paradox: head -> feet -> ore)
+      // Fase 1: despejar cabeza, pies y mineral en orden.
       const headInfo = world.getBlockInfo(holdSpot.bx, holdSpot.by + 1, holdSpot.bz)
       const headKey = headInfo ? (headInfo.x + ',' + headInfo.y + ',' + headInfo.z) : ''
       if (headInfo && headInfo.solid && (!mergedSkipKeys || !mergedSkipKeys.has(headKey)) && isBreakableTunnelBlock(headInfo) && !(headInfo.x === target.x && headInfo.y === target.y && headInfo.z === target.z)) {

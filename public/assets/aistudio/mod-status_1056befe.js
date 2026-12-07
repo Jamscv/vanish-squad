@@ -6,8 +6,8 @@
 const theme = require('./theme')
 const { systemTagColor, normalizeChatAscii } = require('./chat')
 
-const PANEL_MARKER = 'PARADOX'
-const TIP_SHOW_TOKEN = 'PARADOX NETWORK'
+const PANEL_MARKER = 'VANISH'
+const TIP_SHOW_TOKEN = 'VANISH PROXY'
 const TIP_HIDE_TEXT = '§r§f'
 const PULSE_MS = 3500
 const KILLAURA_PULSE_MS = 1200
@@ -33,7 +33,7 @@ function formatTipText (line) {
   const clean = sanitizePopupLine(line)
   if (!clean) return null
   const c = systemTagColor()
-  return `${c}§lPARADOX§r§f ${c}§lNETWORK§r\n§f${normalizeChatAscii(clean)}`
+  return `${c}§lVANISH§r§f ${c}§lPROXY§r\n§f${normalizeChatAscii(clean)}`
 }
 
 function schedulePulseExpiry (player) {
@@ -97,7 +97,6 @@ function buildHudText (player) {
 function isOurHudMessage (msg) {
   return typeof msg === 'string' && (
     msg.includes(TIP_SHOW_TOKEN) ||
-    msg.includes('PARADOX') ||
     msg.includes(PANEL_MARKER) ||
     msg.includes('ores in cluster') ||
     msg.includes('teleporting') ||

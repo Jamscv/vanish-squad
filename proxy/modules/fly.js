@@ -6,12 +6,39 @@ const { EYE_HEIGHT, bindAuthPipeline, sendClientMovePlayer } = require('../core/
 
 const DEFAULT_HSPEED = 2.0
 const DEFAULT_VSPEED = 1.5
+const MIN_SPEED = 0.2
+const MAX_SPEED = 10
+
+function speedValue (value, fallback) {
+  return Math.max(MIN_SPEED, Math.min(MAX_SPEED, Number(value) || fallback))
+}
+
+function motionStep ({ position, yaw, moveVector, ascend, descend, hSpeed, ascendSpeed, descendSpeed }) {
+  const fwd = Number(moveVector?.z) || 0
+  const strafe = Number(moveVector?.x) || 0
+  const magnitude = Math.hypot(fwd, strafe)
+  const normalizer = magnitude > 1 ? 1 / magnitude : 1
+  const yawRad = (Number(yaw) || 0) * Math.PI / 180
+  const nf = fwd * normalizer
+  const ns = strafe * normalizer
+  const horizontalStep = speedValue(hSpeed, DEFAULT_HSPEED) / 20
+  const verticalStep = ascend && !descend
+    ? speedValue(ascendSpeed, DEFAULT_VSPEED) / 20
+    : descend && !ascend
+      ? -speedValue(descendSpeed, DEFAULT_VSPEED) / 20
+      : 0
+  return {
+    x: position.x + (-Math.sin(yawRad) * nf - Math.cos(yawRad) * ns) * horizontalStep,
+    y: position.y + verticalStep,
+    z: position.z + (Math.cos(yawRad) * nf - Math.sin(yawRad) * ns) * horizontalStep
+  }
+}
 
 function sendFlyAbilities (player, flying) {
   const rid = player?._runtimeId
   if (rid == null) return
-  const hSpeed = Math.max(0.2, Math.min(10, Number(player._flyHSpeed) || DEFAULT_HSPEED))
-  const vSpeed = Math.max(0.2, Math.min(10, Number(player._flyVSpeed) || DEFAULT_VSPEED))
+  const hSpeed = speedValue(player._flyHSpeed, DEFAULT_HSPEED)
+  const vSpeed = speedValue(player._flyAscendSpeed ?? player._flyVSpeed, DEFAULT_VSPEED)
   const flySpeed = flying ? Math.min(0.45, hSpeed * 0.05) : 0.05
   const verticalFlySpeed = flying ? Math.min(1.0, vSpeed * 0.14) : 0.05
   try {
@@ -65,14 +92,18 @@ module.exports = {
   category: 'Movement',
   setFlyState,
   sendFlyAbilities,
+  motionStep,
   onPlayer (player) {
     bindAuthPipeline(player)
     if (player._flyBound) return
     player._flyBound = true
     if (player._flyEnabled === undefined) player._flyEnabled = false
+    if (player._flyMotionEnabled === undefined) player._flyMotionEnabled = true
     if (player._flyAntiborder === undefined) player._flyAntiborder = false
     if (player._flyHSpeed === undefined) player._flyHSpeed = DEFAULT_HSPEED
     if (player._flyVSpeed === undefined) player._flyVSpeed = DEFAULT_VSPEED
+    if (player._flyAscendSpeed === undefined) player._flyAscendSpeed = Number(player._flyVSpeed) || DEFAULT_VSPEED
+    if (player._flyDescendSpeed === undefined) player._flyDescendSpeed = Number(player._flyVSpeed) || DEFAULT_VSPEED
     player._flyFlying = !!player._flyEnabled
     player._flyHoverTicks = 0
 
@@ -92,14 +123,15 @@ module.exports = {
 
     player.on('serverbound', (data) => {
       if (data.name !== 'player_auth_input' || !data.params || player._runtimeId == null) return
-      if (!player._flyEnabled || !player._flyFlying) return
+      if (!player._flyEnabled || !player._flyFlying || !player._flyMotionEnabled) return
       // Yield position control if TP-Mine currently owns movement
       if (player._tpmineEnabled && player._tpmineActiveHijack) return
 
       const params = data.params
       const flags = params.input_data || {}
       const hSpeed = Math.max(0.2, Math.min(10, Number(player._flyHSpeed) || DEFAULT_HSPEED))
-      const vSpeed = Math.max(0.2, Math.min(10, Number(player._flyVSpeed) || DEFAULT_VSPEED))
+      const ascendSpeed = speedValue(player._flyAscendSpeed ?? player._flyVSpeed, DEFAULT_VSPEED)
+      const descendSpeed = speedValue(player._flyDescendSpeed ?? player._flyVSpeed, DEFAULT_VSPEED)
 
       const curClientFeet = params.position
         ? { x: params.position.x, y: params.position.y - EYE_HEIGHT, z: params.position.z }
@@ -108,47 +140,13 @@ module.exports = {
       if (!player._proxyFlyPos) player._proxyFlyPos = { ...curClientFeet }
       const prev = player._proxyFlyPos
 
-      // Vertical velocity from jump / sneak / fly ascend-descend
-      let vy = 0
       const up = !!(flags.ascend || flags.jumping || flags.want_up || flags.jump_current_raw)
       const down = !!(flags.descend || flags.sneaking || flags.want_down || flags.sneak_current_raw)
-      if (up && !down) vy = vSpeed * 0.36
-      else if (down && !up) vy = -vSpeed * 0.36
-
-      // Anti-kick hover micro-pulse every 18 ticks to reset server idle-fly timer
-      player._flyHoverTicks = (player._flyHoverTicks || 0) + 1
-      if (vy === 0) {
-        if (player._flyHoverTicks % 18 === 0) vy = -0.032
-        else if (player._flyHoverTicks % 18 === 1) vy = 0.032
-      }
-
-      const yawRad = (Number(params.yaw) || 0) * Math.PI / 180
       const mv = params.move_vector || { x: 0, z: 0 }
-      const fwd = Number(mv.z) || 0
-      const strafe = Number(mv.x) || 0
-      let vx = 0
-      let vz = 0
-      const mag = Math.hypot(fwd, strafe)
-      if (mag > 0.05) {
-        const nf = fwd / mag
-        const ns = strafe / mag
-        const stepH = hSpeed * 0.38
-        vx = (-Math.sin(yawRad) * nf - Math.cos(yawRad) * ns) * stepH
-        vz = (Math.cos(yawRad) * nf - Math.sin(yawRad) * ns) * stepH
-      }
-
-      let nx = prev.x + vx
-      let ny = prev.y + vy
-      let nz = prev.z + vz
-
-      // Blend smoothly with client position if client already has native creative-fly velocity
-      if (Math.hypot(curClientFeet.x - prev.x, curClientFeet.z - prev.z) < 2.2) {
-        nx = curClientFeet.x
-        nz = curClientFeet.z
-      }
-      if (Math.abs(curClientFeet.y - prev.y) < 1.8 && Math.abs(vy) < 0.05) {
-        ny = curClientFeet.y + vy
-      }
+      const next = motionStep({ position: prev, yaw: params.yaw, moveVector: mv, ascend: up, descend: down, hSpeed, ascendSpeed, descendSpeed })
+      let nx = next.x
+      let ny = next.y
+      let nz = next.z
 
       if (player._flyAntiborder) {
         nx = Math.max(1, Math.min(1199, nx))
@@ -163,10 +161,6 @@ module.exports = {
 
       params.position = { x: nx, y: ny + EYE_HEIGHT, z: nz }
       params.delta = { x: dx, y: dy, z: dz }
-
-      // Strip spurious jump flags when stationary-hovering so AC doesn't flag fake jumps
-      if (flags.jumping && !up) flags.jumping = false
-      if (flags.start_jumping && !up) flags.start_jumping = false
 
       // Re-sync client only if client drifted visibly from proxy flight position
       const drift = Math.hypot(curClientFeet.x - nx, curClientFeet.y - ny, curClientFeet.z - nz)
@@ -183,12 +177,17 @@ module.exports = {
         setFlyState(player, action === 'on')
         return sendMessage(player, theme.toggle('Fly', player._flyEnabled))
       }
-      if (action === 'hspeed' || action === 'vspeed') {
-        if (isNaN(val) || val <= 0 || val > 10) return sendMessage(player, theme.error('Speed must be 0.2 - 10'))
+      if (action === 'hspeed' || action === 'vspeed' || action === 'ascend' || action === 'descend') {
+        if (!Number.isFinite(val) || val < MIN_SPEED || val > MAX_SPEED) return sendMessage(player, theme.error('Speed must be 0.2 - 10'))
         if (action === 'hspeed') player._flyHSpeed = val
-        else player._flyVSpeed = val
+        else if (action === 'descend') player._flyDescendSpeed = val
+        else { player._flyAscendSpeed = val; player._flyVSpeed = val }
         if (player._flyEnabled) sendFlyAbilities(player, true)
         return sendMessage(player, theme.line('Fly', `${action} set to §f${val}`))
+      }
+      if (action === 'motion') {
+        player._flyMotionEnabled = args[1] ? ['on', 'true', '1'].includes(String(args[1]).toLowerCase()) : !player._flyMotionEnabled
+        return sendMessage(player, theme.line('Fly', `Motion ${player._flyMotionEnabled ? 'ON' : 'OFF'}`))
       }
       if (action === 'antiborder') {
         player._flyAntiborder = !player._flyAntiborder
@@ -197,7 +196,7 @@ module.exports = {
       setFlyState(player, !player._flyEnabled)
       sendMessage(player, theme.toggle('Fly', player._flyEnabled))
     }, {
-      action: { type: 'enum', enumName: 'FlyAction', values: ['on', 'off', 'hspeed', 'vspeed', 'antiborder'], optional: true },
+      action: { type: 'enum', enumName: 'FlyAction', values: ['on', 'off', 'motion', 'hspeed', 'vspeed', 'ascend', 'descend', 'antiborder'], optional: true },
       value: { type: 'float', optional: true }
     })
   }

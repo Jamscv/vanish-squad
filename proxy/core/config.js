@@ -9,7 +9,7 @@ const DEFAULTS = {
     host: '127.0.0.1',
     port: 19132,
     motd: '§1§lVanish Proxy',
-    levelName: '§1§lParadox §8| §fproxy',
+    levelName: '§1§lVanish §8| §fproxy',
     maxPlayers: 100
   },
   destination: {

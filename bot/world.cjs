@@ -1248,7 +1248,7 @@ function createWorld (version) {
     return false
   }
 
-  // Paradox AutoMine-style 3D connected vein clustering (largest safe vein, tie-broken by nearest)
+  // 3D connected vein clustering (largest safe vein, tie-broken by nearest)
   function findBestVein (originPos, oreList, maxRadius = 48, excludeKeys = null, minVeinSize = 1) {
     if (!originPos || !ChunkColumn || disabled) return null
     const candidates = findNearestOres(originPos, oreList, maxRadius, excludeKeys, 120)

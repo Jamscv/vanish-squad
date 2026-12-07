@@ -112,20 +112,25 @@ function openCategoryForm (player, cat) {
       title: '§4§lClickGUI §8| §fMovement',
       content: [
         { type: 'toggle', text: 'Fly (Server-Auth)', default: !!player._flyEnabled },
+        { type: 'toggle', text: 'Fly Motion', default: player._flyMotionEnabled !== false },
         { type: 'toggle', text: 'CreativeFly (Doble Salto)', default: !!player._cflyEnabled },
         { type: 'toggle', text: 'Anti-Borde (0..1200)', default: !!player._flyAntiborder },
         { type: 'toggle', text: 'NoClip', default: !!player._noclipEnabled },
         { type: 'slider', text: 'Fly Velocidad Horizontal', min: 1, max: 10, step: 1, default: Math.round(player._flyHSpeed || 2) },
-        { type: 'slider', text: 'Fly Velocidad Vertical', min: 1, max: 10, step: 1, default: Math.round(player._flyVSpeed || 2) }
+        { type: 'slider', text: 'Fly Velocidad Ascenso', min: 1, max: 10, step: 1, default: Math.round(player._flyAscendSpeed || player._flyVSpeed || 2) },
+        { type: 'slider', text: 'Fly Velocidad Descenso', min: 1, max: 10, step: 1, default: Math.round(player._flyDescendSpeed || player._flyVSpeed || 2) }
       ]
     }, (vals) => {
       if (!Array.isArray(vals)) return openMainMenu(player)
       setFlyState(player, !!vals[0])
-      player._cflyEnabled = !!vals[1]
-      player._flyAntiborder = !!vals[2]
-      player._noclipEnabled = !!vals[3]
-      player._flyHSpeed = Number(vals[4]) || 2
-      player._flyVSpeed = Number(vals[5]) || 2
+      player._flyMotionEnabled = !!vals[1]
+      player._cflyEnabled = !!vals[2]
+      player._flyAntiborder = !!vals[3]
+      player._noclipEnabled = !!vals[4]
+      player._flyHSpeed = Number(vals[5]) || 2
+      player._flyAscendSpeed = Number(vals[6]) || 2
+      player._flyVSpeed = player._flyAscendSpeed
+      player._flyDescendSpeed = Number(vals[7]) || 2
       if (player._flyEnabled) sendFlyAbilities(player, true)
       sendMessage(player, theme.line('ClickGUI', 'Movement actualizado'))
     })

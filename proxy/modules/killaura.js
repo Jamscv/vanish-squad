@@ -329,8 +329,25 @@ module.exports = {
       }
     })
 
-    const combatTimer = setInterval(() => runCombatTick(player), 50)
-    player.once('close', () => clearInterval(combatTimer))
+    let combatTimer = null
+    let closed = false
+    const scheduleCombatTick = () => {
+      if (closed) return
+      const active = !!(player._kaEnabled || player._kaBeastMode)
+      const cps = player._kaBeastMode
+        ? Math.max(12, Math.min(20, Number(player._kaCps) || 16))
+        : Math.max(1, Math.min(20, Number(player._kaCps) || 10))
+      const delay = active ? Math.max(50, 1000 / cps) : 100
+      combatTimer = setTimeout(() => {
+        runCombatTick(player)
+        scheduleCombatTick()
+      }, delay)
+    }
+    scheduleCombatTick()
+    player.once('close', () => {
+      closed = true
+      clearTimeout(combatTimer)
+    })
   },
   onEnable () {
     registerCommand('killaura', 'Toggle or configure KillAura (.killaura on/off/range/cps/mobs/crit/beast)', (player, args) => {

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using System.Net.Http.Json;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -8,30 +9,31 @@ const uint WmHotkey = 0x0312, PmRemove = 0x0001;
 var apiBase = Environment.GetEnvironmentVariable("VANISH_PROXY_URL") ?? "http://127.0.0.1:3000";
 using var http = new HttpClient { BaseAddress = new Uri(apiBase), Timeout = TimeSpan.FromSeconds(2) };
 var hotkeys = new Dictionary<int, string>();
-JsonElement players = default;
+var pendingKeybinds = new ConcurrentQueue<string>();
+string playersSnapshot = "[]";
 var lastConfig = "";
-var nextPoll = DateTime.MinValue;
 var nextId = 1;
 
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; Environment.Exit(0); };
 Console.WriteLine($"Vanish Proxy Companion · {apiBase}");
 Console.WriteLine("Los atajos solo actúan cuando Minecraft está en primer plano. Ctrl+C para salir.");
 
-// RegisterHotKey posts WM_HOTKEY to the registering thread. Registration and
-// PeekMessage therefore stay together on this one thread.
+// RegisterHotKey posts WM_HOTKEY to the registering thread. Keep registration
+// and the message pump here; HTTP polling runs separately so hotkeys stay responsive.
+SyncPortal();
+_ = PollPortalAsync();
 while (true)
 {
-    if (DateTime.UtcNow >= nextPoll)
+    while (pendingKeybinds.TryDequeue(out var pending))
     {
-        SyncPortal();
-        nextPoll = DateTime.UtcNow.AddMilliseconds(900);
+        RegisterKeybinds(pending);
     }
     while (NativeMethods.PeekMessage(out var message, IntPtr.Zero, 0, 0, PmRemove))
     {
         if (message.Message != WmHotkey || !hotkeys.TryGetValue(unchecked((int)message.WParam.ToInt64()), out var module)) continue;
         if (IsMinecraftForeground()) Dispatch(module);
     }
-    Thread.Sleep(20);
+    Thread.Sleep(5);
 }
 
 void SyncPortal ()
@@ -45,35 +47,75 @@ void SyncPortal ()
         var signature = keybinds.GetRawText();
         if (signature != lastConfig)
         {
-            foreach (var id in hotkeys.Keys) NativeMethods.UnregisterHotKey(IntPtr.Zero, id);
-            hotkeys.Clear();
-            nextId = 1;
-            foreach (var pair in keybinds.EnumerateObject())
-            {
-                if (!TryParseChord(pair.Value.GetString() ?? "", out var modifiers, out var vk)) continue;
-                if (!NativeMethods.RegisterHotKey(IntPtr.Zero, nextId, modifiers | ModNoRepeat, vk))
-                {
-                    Console.WriteLine($"Combinación ocupada: {pair.Name} ({pair.Value.GetString()})");
-                    continue;
-                }
-                hotkeys[nextId++] = pair.Name;
-            }
             lastConfig = signature;
-            Console.WriteLine($"Atajos sincronizados: {hotkeys.Count}");
+            RegisterKeybinds(signature);
         }
 
         using var statusResponse = http.GetAsync("/api/proxy/status").GetAwaiter().GetResult();
         statusResponse.EnsureSuccessStatusCode();
         using var statusJson = JsonDocument.Parse(statusResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult());
-        players = statusJson.RootElement.TryGetProperty("players", out var list) ? list.Clone() : default;
+        playersSnapshot = statusJson.RootElement.TryGetProperty("players", out var list) ? list.GetRawText() : "[]";
     }
     catch (Exception error) { Console.WriteLine($"Portal no disponible: {error.Message}"); }
 }
 
+void RegisterKeybinds (string signature)
+{
+    foreach (var id in hotkeys.Keys) NativeMethods.UnregisterHotKey(IntPtr.Zero, id);
+    hotkeys.Clear();
+    nextId = 1;
+    using var keyJson = JsonDocument.Parse(signature);
+    foreach (var pair in keyJson.RootElement.EnumerateObject())
+    {
+        if (!TryParseChord(pair.Value.GetString() ?? "", out var modifiers, out var vk)) continue;
+        if (!NativeMethods.RegisterHotKey(IntPtr.Zero, nextId, modifiers | ModNoRepeat, vk))
+        {
+            Console.WriteLine($"Combinación ocupada: {pair.Name} ({pair.Value.GetString()})");
+            continue;
+        }
+        hotkeys[nextId++] = pair.Name;
+    }
+    Console.WriteLine($"Atajos sincronizados: {hotkeys.Count}");
+}
+
+async Task PollPortalAsync ()
+{
+    var lastError = "";
+    while (true)
+    {
+        try
+        {
+            using var keyResponse = await http.GetAsync("/api/proxy/keybinds").ConfigureAwait(false);
+            keyResponse.EnsureSuccessStatusCode();
+            using var keyJson = JsonDocument.Parse(await keyResponse.Content.ReadAsStringAsync().ConfigureAwait(false));
+            var signature = keyJson.RootElement.GetProperty("keybinds").GetRawText();
+            if (signature != lastConfig)
+            {
+                lastConfig = signature;
+                pendingKeybinds.Enqueue(signature);
+            }
+
+            using var statusResponse = await http.GetAsync("/api/proxy/status").ConfigureAwait(false);
+            statusResponse.EnsureSuccessStatusCode();
+            using var statusJson = JsonDocument.Parse(await statusResponse.Content.ReadAsStringAsync().ConfigureAwait(false));
+            var snapshot = statusJson.RootElement.TryGetProperty("players", out var list) ? list.GetRawText() : "[]";
+            Interlocked.Exchange(ref playersSnapshot, snapshot);
+            lastError = "";
+        }
+        catch (Exception error)
+        {
+            if (lastError != error.Message) Console.WriteLine($"Portal no disponible: {error.Message}");
+            lastError = error.Message;
+        }
+        await Task.Delay(400).ConfigureAwait(false);
+    }
+}
+
 void Dispatch (string module)
 {
-    if (players.ValueKind != JsonValueKind.Array) return;
-    foreach (var player in players.EnumerateArray())
+    using var snapshot = JsonDocument.Parse(Volatile.Read(ref playersSnapshot));
+    if (snapshot.RootElement.ValueKind != JsonValueKind.Array) return;
+    foreach (var player in snapshot.RootElement.EnumerateArray())
     {
         if (!player.TryGetProperty("hasUpstream", out var connected) || !connected.GetBoolean()) continue;
         if (!player.TryGetProperty("key", out var key) || !player.TryGetProperty("modules", out var modules)) return;

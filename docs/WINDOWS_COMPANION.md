@@ -12,4 +12,4 @@ El companion usa `RegisterHotKey` de Windows y consulta la API local ya existent
 
 La ventana de consola del companion muestra si cada combinación pudo registrarse. Windows reserva las combinaciones registradas mientras el companion está activo; el companion solo envía acciones cuando Minecraft está enfocado. Windows no permite que dos aplicaciones registren la misma combinación global; si una ya está ocupada, escoge otra desde el dashboard. Se admiten Ctrl, Alt y Shift junto con letras, números, F1–F12 y algunas teclas de navegación.
 
-El companion aún no se compiló en este entorno porque no tiene instalado `dotnet`; el portal, los módulos Node y las pruebas del relay se verifican por separado.
+Compila la aplicación con el SDK de .NET 8 usando `dotnet build windows-companion/VanishProxy.Companion.csproj --configuration Release`. Para ejecutarla, usa `dotnet run --no-build --project windows-companion/VanishProxy.Companion.csproj --configuration Release`.

@@ -478,9 +478,7 @@ function stepMoveToward (player, targetFeet, maxStep) {
 }
 
 function tpMineTick (player) {
-  if (!player?.upstream || player._runtimeId == null) return
-  const world = player._proxyWorld
-  const pos = player._proxyServerPos || player._proxyClientPos
+  if (!player) return
   if (!player._tpmineEnabled) {
     player._tpmineActiveHijack = false
     if (player._tpmineState !== 'idle') {
@@ -491,7 +489,26 @@ function tpMineTick (player) {
     }
     return
   }
-  if (!world || !pos) return
+  if (!player.upstream || player._runtimeId == null) {
+    player._tpmineActiveHijack = false
+    player._tpmineState = 'waiting-player'
+    player._tpmineLastAction = 'Esperando la conexión autenticada del jugador'
+    return
+  }
+  const world = player._proxyWorld
+  const pos = player._proxyServerPos || player._proxyClientPos
+  if (!world) {
+    player._tpmineActiveHijack = false
+    player._tpmineState = 'waiting-world'
+    player._tpmineLastAction = 'Esperando el puente de chunks del mundo'
+    return
+  }
+  if (!pos) {
+    player._tpmineActiveHijack = false
+    player._tpmineState = 'waiting-position'
+    player._tpmineLastAction = 'Esperando la posición del servidor'
+    return
+  }
 
   const immediateSuffocation = findSuffocatingBlock(world, pos, player._tpmineSkipUntil)
   if (!immediateSuffocation && autoEatTick(player)) {
@@ -518,7 +535,13 @@ function tpMineTick (player) {
     player._tpmineLastSubchunkAt = now
     requestProxySubchunks(player, true)
   }
-  if (!world.isReady) world.verifyAt(pos)
+  if (!world.isReady) {
+    world.verifyAt(pos)
+    player._tpmineState = 'loading-world'
+    player._tpmineLastAction = `Cargando chunks del mundo (${world.chunkCount || 0})...`
+    player._tpmineActiveHijack = false
+    return
+  }
 
   for (const [k, exp] of player._tpmineSkipUntil) {
     if (now >= exp) player._tpmineSkipUntil.delete(k)
@@ -661,6 +684,8 @@ module.exports = {
   tickProxyBlockBreak,
   cancelProxyBlockBreak,
   setTPMineEnabled,
+  tpMineTick,
+  stepMoveToward,
   connectedVeinSize,
   autoEatTick,
   onPlayer (player, relay, config) {
@@ -696,13 +721,6 @@ module.exports = {
       player._proxyHasteAmplifier = p.event_id === 'remove' ? -1 : Math.max(0, Number(p.amplifier) || 0)
     })
     player._proxyHasteAmplifier = -1
-
-    player.on('clientbound', data => {
-      if (data?.name !== 'mob_effect' || String(data.params?.runtime_entity_id) !== String(player._runtimeId)) return
-      const params = data.params
-      if (Number(params.effect_id) !== 3) return
-      player._proxyHasteAmplifier = params.event_id === 'remove' ? -1 : Math.max(0, Number(params.amplifier) || 0)
-    })
 
     // Prevent stale client position from fighting proxy TP-Mine hops
     player.on('serverbound', (data, des) => {

@@ -10,6 +10,7 @@ const { loadModules, ensurePlayerModules, getLoadedModules } = require('./module
 const { executeCommand } = require('./modules/chat-commands')
 const { activeModuleNames } = require('./modules/arraylist')
 const { EYE_HEIGHT, bindAuthPipeline } = require('./core/auth-pipeline.cjs')
+const { hasVerifiedAccount, requireVerifiedAccount } = require('./core/account-link')
 
 const DATA_DIR = path.resolve(__dirname, '..', '.bot-data')
 const PROXY_CONFIG_FILE = path.join(DATA_DIR, 'proxy-config.json')
@@ -27,6 +28,7 @@ function createVanishProxyManager () {
   if (!config.data.proxy.version) config.data.proxy.version = '1.26.60'
   if (!config.data.proxy.motd) config.data.proxy.motd = '§1§lVanish Proxy'
   if (!config.data.proxy.levelName) config.data.proxy.levelName = '§4§lVanish §8| §fProxy'
+  if (/paradox/i.test(String(config.data.proxy.levelName))) config.data.proxy.levelName = '§4§lVanish §8| §fProxy'
   config.data.features = { ...(config.data.features || {}), enableModules: true, enablePackInjection: false }
   // Vanish Proxy never silently downgrades a Microsoft/Xbox session to offline mode.
   config.data.destination.offline = false
@@ -108,6 +110,7 @@ function createVanishProxyManager () {
       key,
       name: p.profile?.name || 'Conectando...',
       xuid: p.profile?.xuid || '',
+      accountLinked: hasVerifiedAccount(p),
       hasUpstream: !!p.upstream,
       pos: pos ? { x: Number(pos.x.toFixed(1)), y: Number(pos.y.toFixed(1)), z: Number(pos.z.toFixed(1)) } : null,
       health: p._proxyHealth ?? 20,
@@ -159,6 +162,9 @@ function createVanishProxyManager () {
         fly: !!p._flyEnabled,
         flyHSpeed: Number(p._flyHSpeed) || 2.0,
         flyVSpeed: Number(p._flyVSpeed) || 1.5,
+        flyMotion: p._flyMotionEnabled !== false,
+        flyAscendSpeed: Number(p._flyAscendSpeed ?? p._flyVSpeed) || 1.5,
+        flyDescendSpeed: Number(p._flyDescendSpeed ?? p._flyVSpeed) || 1.5,
         flyAntiborder: !!p._flyAntiborder,
         creativeFly: !!p._cflyEnabled,
         disabler: !!(p._disablerEnabled || p._lifeboatModeEnabled),
@@ -290,6 +296,12 @@ function createVanishProxyManager () {
           connectedPlayers.delete(key)
           addLog('info', `Jugador desconectado: ${player.profile?.name || key}`)
         })
+        player.on('clientbound', (packet) => {
+          if (packet?.name !== 'disconnect') return
+          const params = packet.params || {}
+          const reason = params.message || params.reason || 'Motivo no incluido'
+          addLog('warn', `El servidor destino desconectó a ${player.profile?.name || key}: ${String(reason).slice(0, 180)}`)
+        })
       })
 
       relay.on('join', (player) => {
@@ -364,6 +376,7 @@ function createVanishProxyManager () {
   function applyModuleUpdate (playerKeyInput, body = {}) {
     const p = resolveTargetPlayer(playerKeyInput)
     if (!p) throw new Error('No hay ningún jugador conectado al Vanish Proxy todavía')
+    requireVerifiedAccount(p)
 
     if (body.kaEnabled != null) p._kaEnabled = !!body.kaEnabled
     if (body.beastMode != null) {
@@ -435,11 +448,20 @@ function createVanishProxyManager () {
     }
     if (body.flyHSpeed != null) {
       p._flyHSpeed = Math.max(0.2, Math.min(10, Number(body.flyHSpeed) || 2))
-      if (p._flyEnabled) require('./modules/fly').sendFlyAbilities(p, true)
     }
     if (body.flyVSpeed != null) {
       p._flyVSpeed = Math.max(0.2, Math.min(10, Number(body.flyVSpeed) || 1.5))
-      if (p._flyEnabled) require('./modules/fly').sendFlyAbilities(p, true)
+      p._flyAscendSpeed = p._flyVSpeed
+      p._flyDescendSpeed = p._flyVSpeed
+    }
+    if (body.flyMotion != null) p._flyMotionEnabled = !!body.flyMotion
+    if (body.flyAscendSpeed != null) {
+      p._flyAscendSpeed = Math.max(0.2, Math.min(10, Number(body.flyAscendSpeed) || 1.5))
+      p._flyVSpeed = p._flyAscendSpeed
+    }
+    if (body.flyDescendSpeed != null) p._flyDescendSpeed = Math.max(0.2, Math.min(10, Number(body.flyDescendSpeed) || 1.5))
+    if (p._flyEnabled && ['flyHSpeed', 'flyVSpeed', 'flyAscendSpeed', 'flyDescendSpeed'].some(key => body[key] != null)) {
+      require('./modules/fly').sendFlyAbilities(p, true)
     }
     if (body.flyAntiborder != null) p._flyAntiborder = !!body.flyAntiborder
     if (body.creativeFly != null) p._cflyEnabled = !!body.creativeFly

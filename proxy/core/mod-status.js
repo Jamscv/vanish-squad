@@ -95,7 +95,6 @@ function buildHudText (player) {
 function isOurHudMessage (msg) {
   return typeof msg === 'string' && (
     msg.includes(TIP_SHOW_TOKEN) ||
-    msg.includes('PARADOX') ||
     msg.includes(PANEL_MARKER) ||
     msg.includes('ores in cluster') ||
     msg.includes('teleporting') ||

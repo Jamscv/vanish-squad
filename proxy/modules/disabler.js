@@ -17,7 +17,7 @@ function syncDisablerFlags (player, enabled, mode) {
 
 module.exports = {
   name: 'Disabler',
-  description: 'Lifeboat/Paradox/SM anti-cheat disabler + NoSlow auth sanitizer',
+  description: 'Legacy movement packet sanitizer (disabled)',
   category: 'Network',
   onPlayer (player) {
     bindAuthPipeline(player)

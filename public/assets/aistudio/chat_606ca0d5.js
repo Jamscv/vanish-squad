@@ -10,7 +10,7 @@ function systemTagColor () {
 }
 
 function tag () {
-  return `${systemTagColor()}[Paradox]§r§f`
+  return `${systemTagColor()}[Vanish Proxy]§r§f`
 }
 
 /** Unicode arrows/symbols often render in a smaller fallback font in Bedrock chat. */
@@ -41,7 +41,7 @@ function formatSystemText (text) {
   return lines.map((line) => {
     if (!line.trim()) return line
     let body = line
-    if (line.includes('[Paradox]')) {
+    if (line.includes('[Vanish Proxy]')) {
       const tagEnd = line.indexOf(']§r')
       body = tagEnd === -1 ? line : line.slice(tagEnd + 3)
     }

@@ -38,7 +38,7 @@ const KEYS = [
 ]
 
 const PRESETS = {
-  paradox: {
+  vanish: {
     label: 'Vanish Proxy preset',
     flags: {
       _fbEnabled: true,

@@ -331,11 +331,13 @@ module.exports = {
       const { cmd: cmdName, args } = parsed
       if (!commands[cmdName]) return
 
-      if ((player._paradoxLinkLobby || !player._paradoxAuthorized) &&
-          cmdName !== 'link' && cmdName !== 'help') {
+      const xuid = String(player.profile?.xuid || player.userData?.XUID || '')
+      const accountVerified = player.authentication?.authenticated === true && /^[1-9]\d{0,19}$/.test(xuid) &&
+        (!player.userData?.XUID || String(player.userData.XUID) === xuid)
+      if (cmdName !== 'help' && !accountVerified) {
         des.canceled = true
         sendMessage(player, theme.line('Account',
-          '§7link at §fparadoxnetwork.online§7 before using modules'))
+          '§7Inicia sesión con Microsoft/Xbox para usar los módulos.'))
         return
       }
 

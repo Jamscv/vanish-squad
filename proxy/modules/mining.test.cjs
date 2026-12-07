@@ -6,6 +6,7 @@ const automine = require('./automine')
 const tpmine = require('./tpmine')
 const { activeModuleNames } = require('./arraylist')
 const clickgui = require('./clickgui')
+const { EventEmitter } = require('node:events')
 
 function worldFrom (blocks) {
   return {
@@ -116,4 +117,55 @@ test('Arraylist reports the selected mining mode once', () => {
   assert.ok(auto.includes('AutoMine'))
   assert.ok(!auto.includes('TP-Mine'))
   assert.ok(activeModuleNames({ _tpmineEnabled: true }).includes('TP-Mine'))
+})
+
+test('mining exposes why it is waiting for the world feed', () => {
+  const player = {
+    upstream: { queue () {} }, _runtimeId: 4, _tpmineEnabled: true,
+    _proxyServerPos: { x: 0, y: 64, z: 0 }, _proxyWorld: null,
+    _tpmineLastSubchunkAt: Date.now()
+  }
+  tpmine.tpMineTick(player)
+  assert.equal(player._tpmineState, 'waiting-world')
+  assert.match(player._tpmineLastAction, /puente de chunks/)
+
+  player._proxyWorld = { isReady: false, chunkCount: 2, verifyAt () {} }
+  tpmine.tpMineTick(player)
+  assert.equal(player._tpmineState, 'loading-world')
+  assert.match(player._tpmineLastAction, /2/)
+})
+
+test('normal mining movement emits a bounded server movement step', () => {
+  const sent = []
+  const player = {
+    upstream: { queue: (name, packet) => sent.push({ name, packet }) },
+    _runtimeId: 11,
+    _proxyServerPos: { x: 0, y: 64, z: 0 },
+    _proxyWorld: { isReady: false },
+    _proxyTick: 0n
+  }
+  assert.equal(tpmine.stepMoveToward(player, { x: 3, y: 64, z: 0 }, 0.5), false)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].name, 'player_auth_input')
+  assert.equal(sent[0].packet.position.x, 0.5)
+  assert.equal(player._proxyServerPos.x, 0.5)
+})
+
+test('ClickGUI can open and close repeatedly without retaining stale forms', () => {
+  const requests = []
+  const player = new EventEmitter()
+  player.queue = (name, params) => requests.push({ name, params })
+  clickgui.onPlayer(player)
+  for (let i = 0; i < 8; i++) {
+    clickgui.openMainMenu(player)
+    const form = requests.at(-1)
+    const response = { canceled: false }
+    player.emit('serverbound', {
+      name: 'modal_form_response',
+      params: { form_id: form.params.form_id, has_response_data: false, data: '' }
+    }, response)
+    assert.equal(response.canceled, true)
+    assert.equal(player._clickGuiForms.size, 0)
+  }
+  assert.equal(requests.length, 8)
 })

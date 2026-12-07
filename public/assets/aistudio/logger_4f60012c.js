@@ -1,6 +1,6 @@
 'use strict'
 
-function createLogger (tag = 'Paradox') {
+function createLogger (tag = 'Vanish Proxy') {
   return {
     info (msg) { console.log(`\x1b[34m[${tag}]\x1b[0m ${msg}`) },
     success (msg) { console.log(`\x1b[32m[${tag}]\x1b[0m ${msg}`) },

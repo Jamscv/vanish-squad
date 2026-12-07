@@ -5,7 +5,7 @@ const { hexToMc, DEFAULTS: COLOR_DEFAULTS } = require('./colors')
 let cfg = null
 
 const DEFAULTS = {
-  brand: 'Paradox Network',
+  brand: 'Vanish Proxy',
   primary: COLOR_DEFAULTS.primary,
   secondary: COLOR_DEFAULTS.secondary,
   glow: COLOR_DEFAULTS.glow,
@@ -50,7 +50,7 @@ const theme = {
   get tag () {
     const c = this.primary
     const color = (typeof c === 'string' && /^§[0-9a-f]$/i.test(c)) ? c : '§9'
-    return `${color}[Paradox]§r§f`
+    return `${color}[Vanish Proxy]§r§f`
   },
   get label () { return this.tag },
 

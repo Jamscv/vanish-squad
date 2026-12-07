@@ -34,6 +34,9 @@ export interface ClickGuiModulesState {
   fly: boolean
   flyHSpeed: number
   flyVSpeed: number
+  flyMotion: boolean
+  flyAscendSpeed: number
+  flyDescendSpeed: number
   flyAntiborder: boolean
   creativeFly: boolean
   disabler: boolean
@@ -240,7 +243,9 @@ export function ProxyClickGui ({
         onToggle: () => onUpdateModule({ fly: !modules.fly }),
         settings: [
           { kind: 'slider', label: 'H-Speed', key: 'flyHSpeed', min: 0.5, max: 10, step: 0.5 },
-          { kind: 'slider', label: 'V-Speed', key: 'flyVSpeed', min: 0.5, max: 10, step: 0.5 },
+          { kind: 'slider', label: 'Ascenso', key: 'flyAscendSpeed', min: 0.5, max: 10, step: 0.5 },
+          { kind: 'slider', label: 'Descenso', key: 'flyDescendSpeed', min: 0.5, max: 10, step: 0.5 },
+          { kind: 'toggle', label: 'Motion', key: 'flyMotion' },
           { kind: 'toggle', label: 'AntiBorder', key: 'flyAntiborder' }
         ]
       },

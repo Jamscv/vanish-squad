@@ -85,6 +85,9 @@ interface ProxyModulesState {
   fly: boolean
   flyHSpeed: number
   flyVSpeed: number
+  flyMotion: boolean
+  flyAscendSpeed: number
+  flyDescendSpeed: number
   flyAntiborder: boolean
   creativeFly: boolean
   disabler: boolean
@@ -136,6 +139,9 @@ const DEFAULT_CLICKGUI_MODULES: ClickGuiModulesState = {
   fly: false,
   flyHSpeed: 1.5,
   flyVSpeed: 1.0,
+  flyMotion: true,
+  flyAscendSpeed: 1.5,
+  flyDescendSpeed: 1.5,
   flyAntiborder: false,
   creativeFly: false,
   disabler: false,
@@ -158,6 +164,7 @@ interface ProxyPlayer {
   key: string
   name: string
   xuid: string
+  accountLinked?: boolean
   hasUpstream: boolean
   pos: { x: number; y: number; z: number } | null
   health: number
@@ -991,20 +998,41 @@ export function VanishProxyPage () {
               />
             </label>
             <label className="flex flex-col gap-1 text-zinc-400">
-              <span className="flex justify-between"><span>Velocidad Vertical</span><span className="font-mono text-zinc-200 tabular-nums">{mod?.flyVSpeed ?? 1.5}</span></span>
+              <span className="flex justify-between"><span>Velocidad Ascenso</span><span className="font-mono text-zinc-200 tabular-nums">{mod?.flyAscendSpeed ?? mod?.flyVSpeed ?? 1.5}</span></span>
               <input
                 type="range"
                 min={0.5}
                 max={10}
                 step={0.5}
-                value={mod?.flyVSpeed ?? 1.5}
-                onChange={(e) => updateModule({ flyVSpeed: Number(e.target.value) })}
+                value={mod?.flyAscendSpeed ?? mod?.flyVSpeed ?? 1.5}
+                onChange={(e) => updateModule({ flyAscendSpeed: Number(e.target.value) })}
+                className="accent-[var(--vs-accent)]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-zinc-400">
+              <span className="flex justify-between"><span>Velocidad Descenso</span><span className="font-mono text-zinc-200 tabular-nums">{mod?.flyDescendSpeed ?? 1.5}</span></span>
+              <input
+                type="range"
+                min={0.5}
+                max={10}
+                step={0.5}
+                value={mod?.flyDescendSpeed ?? 1.5}
+                onChange={(e) => updateModule({ flyDescendSpeed: Number(e.target.value) })}
                 className="accent-[var(--vs-accent)]"
               />
             </label>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <button
+              type="button"
+              onClick={() => updateModule({ flyMotion: !mod?.flyMotion })}
+              className={`px-3 py-2 rounded-lg border text-left transition-colors ${
+                mod?.flyMotion !== false ? 'border-sky-500/50 bg-sky-500/15 text-sky-100' : 'border-white/10 bg-white/[0.02] text-zinc-400'
+              }`}
+            >
+              Fly Motion: {mod?.flyMotion !== false ? 'ON' : 'OFF'}
+            </button>
             <button
               type="button"
               onClick={() => updateModule({ flyAntiborder: !mod?.flyAntiborder })}
